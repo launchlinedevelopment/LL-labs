@@ -72,6 +72,71 @@ nav { gap: 3vw; font-size: 15px }
   transform: translateY(-50%);
   background: radial-gradient(closest-side,#54160252,transparent);
 }
+canvas { display: block; width: 100%; aspect-ratio: 1; position: relative }
+h1, h2, p { margin: 0 }
+a { color: inherit; text-decoration: none }
+a, button, summary { -webkit-tap-highlight-color: transparent }
+a:hover, summary:hover strong { color: var(--orange) }
+header, nav, .brand, .base, .controls, .scroll, .bottom {
+  display: flex;
+  align-items: center;
+}
+header, .base, .bottom { justify-content: space-between }
+header {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  width: 100%;
+  padding: 32px var(--edge);
+}
+.brand { font-size: 22px; font-weight: 600; letter-spacing: -.055em; gap: 11px }
+.brand img { width: 39px }
+nav { gap: 3vw; font-size: 15px }
+.contact, .button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 40px;
+  gap: 22px;
+  padding: 14px 22px;
+  border: 1px solid #5b5957;
+}
+.arrow {
+  display: inline-block;
+  position: relative;
+  width: .73em;
+  height: .73em;
+  border-top: 1.6px solid;
+  border-right: 1.6px solid;
+}
+.arrow::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -.06em;
+  width: 136%;
+  height: 1.6px;
+  background: currentColor;
+  transform: rotate(-45deg);
+  transform-origin: right;
+}
+.hero {
+  min-height: max(740px, 100svh);
+  display: grid;
+  align-items: center;
+  position: relative;
+  isolation: isolate;
+  padding: 130px var(--edge);
+  overflow: hidden;
+}
+.art {
+  position: absolute;
+  z-index: -1;
+  width: min(62vw, 96vh);
+  right: -2vw;
+  top: 52%;
+  transform: translateY(-50%);
+  background: radial-gradient(closest-side,#54160252,transparent);
+}
 canvas { display: block; aspect-ratio: 1; width: 100%; animation: shift 25s ease-in-out infinite alternate }
 @keyframes shift {
   from {transform: rotate(3deg) scale(.98)}
@@ -79,7 +144,7 @@ canvas { display: block; aspect-ratio: 1; width: 100%; animation: shift 25s ease
 }
 h1, h2 { font-weight: 500; letter-spacing: -.082em; line-height: .91 }
 h1 { font-size: clamp(85px,9.45vw,18vh); margin-left: -.065em }
-h1 span, h2 span, #number, small { color: var(--orange) }
+h1 .line span, h2 span, #number, small { color: var(--orange) }
 .intro p { font-size: clamp(19px,1.58vw,29px); color: #bbb9b8; line-height: 1.36; letter-spacing: -.025em; margin: 32px 0 }
 .button { background: #faf9f6; color: #111; padding: 19px 25px; font-weight: 600; border: none; gap: 32px }
 .button .arrow { transform: rotate(135deg) translate(-2px,2px) }
@@ -156,4 +221,128 @@ footer.panel { padding-bottom: 36px }
 }
 @media(prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto }
+}
+
+/* Instrument markings frame the canvas independently of its pixel density. */
+.dial, .orbit, .orbit::before, .orbit::after, .dial::before,
+.horizon, .horizon::before, .hero::before {
+  position: absolute;
+  pointer-events: none;
+  content: "";
+}
+.hero::before {
+  inset: 0;
+  z-index: -3;
+  background: radial-gradient(ellipse at 75% 65%, #39160866, transparent 52%),
+              radial-gradient(#f7c4a824 .8px, transparent 1px) center / 32px 32px;
+  mask-image: linear-gradient(105deg,transparent 8%, black 85%);
+}
+.dial {
+  inset: 5%;
+  border-radius: 50%;
+  border: 1px solid #ff9f621f;
+  animation: rotate 105s linear infinite;
+}
+.dial::before {
+  inset: -2%;
+  border-radius: inherit;
+  background: repeating-conic-gradient(#ffb28275 0deg .14deg,transparent .14deg 15deg),
+              repeating-conic-gradient(#ffad7436 0deg .11deg,transparent .11deg 1.5deg);
+  mask-image: radial-gradient(closest-side, transparent 98%, black 98.2%);
+}
+.orbit {
+  inset: 8%;
+  border-radius: 50%;
+  border: 1px dashed #ffae8824;
+  animation: rotate 42s linear infinite reverse;
+}
+.orbit::before, .orbit::after {
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: #ffcc91;
+  box-shadow: 0 0 8px 2px #ff631f, 0 0 22px 4px #f8520966;
+}
+.orbit::after { top: 100%; width: 4px; height: 4px }
+@keyframes rotate { to { transform: rotate(360deg) } }
+.horizon {
+  z-index: -2;
+  inset: 65% 0 0;
+  perspective: 240px;
+  overflow: hidden;
+  mask-image: linear-gradient(transparent, #0009 54%, #0002);
+}
+.horizon::before {
+  inset: -60% -40%;
+  background-image: linear-gradient(#ff956c36 1px, transparent 1px),
+                    linear-gradient(90deg,#ff956c36 1px,transparent 1px);
+  background-size: 70px 70px;
+  transform: rotateX(68deg);
+  animation: drift 6s linear infinite;
+}
+@keyframes drift {
+  to { transform: rotateX(68deg) translateY(70px) }
+}
+.line { display: block; width: fit-content }
+.intro { position: relative; justify-self: start }
+.intro p { color: #d0ccc9 }
+.scroll span { position: relative; overflow: hidden; background: #51423b }
+.scroll span::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: linear-gradient(transparent, var(--orange));
+  animation: trace 2.1s ease-in-out infinite;
+}
+@keyframes trace {
+  from { transform: translateY(-100%) }
+  to { transform: translateY(100%) }
+}
+.paused .dial, .paused .orbit, .paused .scroll span::before, .paused .horizon::before {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: no-preference) {
+  header, .base, .art, .line, .intro p, .button {
+    animation: arrive .9s cubic-bezier(.19,1,.22,1) backwards;
+  }
+  .line:nth-child(2) { animation-delay: .12s }
+  .intro p { animation-delay: .22s }
+  .button { animation-delay: .32s }
+  .base { animation-delay: .42s }
+  .art { animation-name: ignite; animation-duration: 1.3s }
+  @keyframes arrive {
+    from { opacity: 0; translate: 0 32px; clip-path: inset(0 0 100% 0) }
+    to { opacity: 1; translate: 0 0; clip-path: inset(-20% -10%) }
+  }
+  @keyframes ignite {
+    from { opacity: 0; scale: .8 }
+    to { opacity: 1; scale: 1 }
+  }
+  a, button, strong, summary i::after {
+    transition: color .25s, background-color .25s, border-color .25s, box-shadow .3s, translate .3s, transform .3s;
+  }
+  .button:hover, .contact:hover { box-shadow: 0 0 34px #ff571b47; translate: 0 -3px }
+  button:hover { transform: scale(1.1) }
+  button:active { transform: scale(.94) }
+  summary:hover strong { translate: 10px 0 }
+  details[open] .copy { animation: arrive .5s ease-out }
+  @supports (animation-timeline: view()) {
+    .panel > *, .panel > .copy {
+      animation: rise linear backwards;
+      animation-timeline: view();
+      animation-range: entry 0% entry 75%;
+    }
+    @keyframes rise {
+      from { opacity: .08; translate: 0 52px }
+      to { opacity: 1; translate: 0 0 }
+    }
+  }
+}
+@media (max-width: 620px) {
+  .hero::before { mask-image: linear-gradient(transparent 12%, black 80%) }
+  .dial { inset: 6% }
+  .horizon { top: 76% }
 }
