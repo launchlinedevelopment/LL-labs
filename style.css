@@ -1,0 +1,159 @@
+:root {
+  --orange: #ff5926;
+  --edge: 6vw;
+  --rule: 1px solid #303030;
+  background: #090909;
+  color: #faf9f6;
+  font-family: "Helvetica Neue", Arial, sans-serif;
+  scroll-behavior: smooth;
+}
+* { box-sizing: border-box }
+body, h1, h2, p { margin: 0 }
+a { color: inherit; text-decoration: none }
+a, button, summary { -webkit-tap-highlight-color: transparent }
+a:hover, summary:hover strong { color: var(--orange) }
+header, nav, .brand, .base, .controls, .scroll, .bottom {
+  display: flex;
+  align-items: center;
+}
+header, .base, .bottom { justify-content: space-between }
+header {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  width: 100%;
+  padding: 32px var(--edge);
+}
+.brand { font-size: 22px; font-weight: 600; letter-spacing: -.055em; gap: 11px }
+.brand img { width: 39px }
+nav { gap: 3vw; font-size: 15px }
+.contact, .button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 40px;
+  gap: 22px;
+  padding: 14px 22px;
+  border: 1px solid #5b5957;
+}
+.arrow {
+  display: inline-block;
+  position: relative;
+  width: .73em;
+  height: .73em;
+  border-top: 1.6px solid;
+  border-right: 1.6px solid;
+}
+.arrow::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -.06em;
+  width: 136%;
+  height: 1.6px;
+  background: currentColor;
+  transform: rotate(-45deg);
+  transform-origin: right;
+}
+.hero {
+  min-height: max(740px, 100svh);
+  display: grid;
+  align-items: center;
+  position: relative;
+  isolation: isolate;
+  padding: 130px var(--edge);
+  overflow: hidden;
+}
+.art {
+  position: absolute;
+  z-index: -1;
+  width: min(62vw, 96vh);
+  right: -2vw;
+  top: 52%;
+  transform: translateY(-50%);
+  background: radial-gradient(closest-side,#54160252,transparent);
+}
+canvas { display: block; aspect-ratio: 1; width: 100%; animation: shift 25s ease-in-out infinite alternate }
+@keyframes shift {
+  from {transform: rotate(3deg) scale(.98)}
+  to {transform: rotate(31deg) scale(1.03)}
+}
+h1, h2 { font-weight: 500; letter-spacing: -.082em; line-height: .91 }
+h1 { font-size: clamp(85px,9.45vw,18vh); margin-left: -.065em }
+h1 span, h2 span, #number, small { color: var(--orange) }
+.intro p { font-size: clamp(19px,1.58vw,29px); color: #bbb9b8; line-height: 1.36; letter-spacing: -.025em; margin: 32px 0 }
+.button { background: #faf9f6; color: #111; padding: 19px 25px; font-weight: 600; border: none; gap: 32px }
+.button .arrow { transform: rotate(135deg) translate(-2px,2px) }
+.button:hover, .contact:hover { background: var(--orange); color: #090909; border-color: transparent }
+.base { position: absolute; bottom: 36px; left: var(--edge); right: var(--edge) }
+.mono { font: 12px 'Courier New', monospace; letter-spacing: .09em; text-transform: uppercase; color: #b2b1af }
+.scroll { gap: 14px }
+.scroll span { width: 1px; height: 35px; background: linear-gradient(var(--orange) 50%,#585654 50%) }
+.controls { gap: 8px }
+.controls b { color: white; margin: 0 18px; font-weight: 400 }
+button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: white;
+  border: 1px solid #494643;
+  border-radius: 50%;
+  background: #09090990;
+  cursor: pointer;
+}
+button:hover { border-color: var(--orange); color: var(--orange) }
+.chevron { width: 9px; height: 9px; border-right: 1.6px solid; border-top: 1.6px solid; transform: translateX(2px) rotate(-135deg) }
+button:last-child i { transform: translateX(-2px) rotate(45deg) }
+#motion i { width: 9px; height: 13px; border-inline: 3px solid }
+#motion.paused i { border: 7px solid transparent; border-right: none; border-left: 11px solid; margin-left: 3px }
+.panel { padding: 8vw var(--edge); border-top: var(--rule) }
+h2 { font-size: clamp(56px,7vw,148px) }
+details { margin-top: 6vw; border-block: var(--rule) }
+summary { display: grid; grid-template-columns: 1fr 1fr .8fr auto; align-items: center; padding: 40px 0; cursor: pointer; font-size: 19px; color: #bbb; list-style: none }
+summary::-webkit-details-marker { display: none }
+strong { color: white; font-size: 40px; letter-spacing: -.055em; font-weight: 500 }
+summary small.mono { color: var(--orange) }
+summary i { width: 22px; height: 2px; background: white; display: grid; place-items: center }
+summary i::after { content: ""; width: 100%; height: 100%; background: white; transform: rotate(90deg) }
+details[open] i::after { display: none }
+.split { display: grid; grid-template-columns: 1fr 1.25fr }
+.copy { max-width: 660px; line-height: 1.48; font-size: 19px; color: #bbb }
+details .copy { padding-bottom: 45px }
+.copy p:first-child { font-size: clamp(25px,2.5vw,48px); line-height: 1.18; letter-spacing: -.04em; color: white }
+.copy p { margin-bottom: 1em }
+.copy a, .email { display: inline-block; color: var(--orange) }
+.copy a:hover, .email:hover { text-decoration: underline }
+.email { margin-top: 32px; font-size: clamp(16px,3vw,60px); letter-spacing: -.04em }
+.bottom { margin-top: 10vw; font-size: 14px; color: #bbb }
+.bottom .arrow { transform: rotate(-45deg) }
+footer.panel { padding-bottom: 36px }
+@media(max-width: 800px) {
+  header { padding-block: 22px }
+  .brand { font-size: 18px; gap: 6px }
+  .brand img { width: 28px }
+  nav { font-size: 14px }
+  .contact { padding: 10px 14px; gap: 10px }
+  .hero { min-height: max(700px,100svh) }
+  h1 { font-size: 10vw }
+  .intro p { max-width: 45vw }
+  .wide { display: none }
+  .panel { padding-block: 70px }
+  .split { display: block }
+  .copy { margin-top: 32px; font-size: 17px }
+}
+@media(max-width: 620px) {
+  nav a:not(.contact), .scroll { display: none }
+  .hero { display: flex; flex-direction: column; align-items: stretch; padding: 100px var(--edge) 22px }
+  h1 { font-size: 16.8vw }
+  .intro p { max-width: 310px; margin: 18px 0; font-size: 18px }
+  .button { font-size: 14px; padding: 15px 20px; gap: 20px }
+  .art { position: relative; order: 1; top: auto; right: auto; transform: none; width: min(104vw,52svh); margin: auto; align-self: center; margin-inline: -20vw }
+  .base { position: static; order: 2; justify-content: center; margin-top: 0 }
+  summary { grid-template-columns: 1fr auto auto; row-gap: 8px; column-gap: 18px; font-size: 16px; padding: 25px 0 }
+  summary span { grid-row: 2; grid-column: 1/4 }
+  strong { font-size: 28px }
+  .bottom { margin-top: 68px; font-size: 13px }
+}
+@media(prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto }
+}
