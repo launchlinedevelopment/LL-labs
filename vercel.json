@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/axel",
+      "destination": "https://axel-sand.vercel.app/"
+    }
+  ]
+}
