@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Launchline Labs — Software studio</title>
+  <meta name="description" content="Explore software projects and interactive experiments from Launchline Labs, the product studio at Launchline Development.">
+  <meta name="theme-color" content="#090909">
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="sculpture.js" defer></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="#home"><img src="mark.svg" alt="">Launchline Labs</a>
+    <nav aria-label="Main">
+      <a href="#projects">Projects</a>
+      <a href="#about">About</a>
+      <a class="contact" href="#contact">Get in touch <span class="arrow"></span></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="home">
+      <div class="art"><canvas id="light" aria-label="A floating sculpture woven from glowing orange filaments"></canvas></div>
+      <div class="intro">
+        <h1>Launchline<br>Labs<span>.</span></h1>
+        <p>We build software for the way you live,<br class="wide"> work, and create.</p>
+        <a class="button" href="#projects">Explore projects <span class="arrow"></span></a>
+      </div>
+      <div class="base">
+        <a href="#projects" class="scroll mono"><span></span>Scroll to explore</a>
+        <div class="controls">
+          <div class="mono" aria-live="polite"><span id="number">01</span> / 03 <b id="form">Helix</b></div>
+          <button data-step="-1" aria-label="Previous sculpture"><i class="chevron"></i></button>
+          <button id="motion" aria-label="Pause animation"><i></i></button>
+          <button data-step="1" aria-label="Next sculpture"><i class="chevron"></i></button>
+        </div>
+      </div>
+    </section>
+    <section id="projects" class="panel">
+      <h2>Projects<span>.</span></h2>
+      <details>
+        <summary>
+          <strong>AXEL</strong>
+          <span>Personal AI assistant</span>
+          <small class="mono">Concept</small>
+          <i aria-hidden="true"></i>
+        </summary>
+        <div class="copy">
+          <p>What would your assistant look like if you designed it yourself?</p>
+          <p>We’re exploring a simple dashboard that lets you choose your assistant’s personality, arrange your widgets, and bring connected lights into your daily routines.</p>
+          <a href="mailto:launchlinedevelopment@gmail.com?subject=AXEL%20idea">Share an idea <span class="arrow"></span></a>
+        </div>
+      </details>
+    </section>
+    <section id="about" class="panel split">
+      <h2>About<span>.</span></h2>
+      <div class="copy">
+        <p>Launchline Labs is the product studio at Launchline Development in New Jersey.</p>
+        <p>Our first idea started in a bedroom, with a projector, a few connected lights, and a personal assistant built to run the room. Now we’re exploring how to give other people the same freedom to shape their setup.</p>
+        <a href="https://launchlinedevelopment.com/">Launchline Development <span class="arrow"></span></a>
+      </div>
+    </section>
+  </main>
+  <footer class="panel" id="contact">
+    <h2>Get in touch<span>.</span></h2>
+    <a class="email" href="mailto:launchlinedevelopment@gmail.com">launchlinedevelopment@gmail.com <span class="arrow"></span></a>
+    <div class="bottom"><span>© 2026 Launchline Labs</span><a href="#home">Back to top <span class="arrow"></span></a></div>
+  </footer>
+</body>
+</html>
