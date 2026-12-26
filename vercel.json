@@ -4,6 +4,22 @@
     {
       "source": "/axel",
       "destination": "https://axel-sand.vercel.app/"
+    },
+    {
+      "source": "/axel/app",
+      "destination": "https://axel-sand.vercel.app/app.html"
+    },
+    {
+      "source": "/axel/sw.js",
+      "destination": "https://axel-sand.vercel.app/sw.js"
+    },
+    {
+      "source": "/axel/app/api/assistant",
+      "destination": "https://axel-sand.vercel.app/api/assistant"
+    },
+    {
+      "source": "/axel/app/:asset",
+      "destination": "https://axel-sand.vercel.app/app/:asset"
     }
   ]
 }
