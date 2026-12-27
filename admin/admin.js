@@ -9,6 +9,10 @@ const icon=n=>'<svg viewBox="0 0 24 24" class="btn-icon" aria-hidden="true">'+(i
 const nav=[['overview','Overview'],['products','Products'],['customers','Customers'],['billing','Subscriptions'],['usage','AI & costs'],['displays','Displays'],['tickets','Support'],['audit','Audit log'],['team','Team & permissions'],['settings','Settings']];
 let actor=null,overview=null,current='overview',productFilter='',version=0,enrollmentMode='setup',toastTimer,modalWork=false;
 let cache={};
+// An enrollment link carries the token only in its fragment, never in the HTTP request.
+let setupLinkCode=new URLSearchParams(location.hash.slice(1)).get('enroll');
+if(setupLinkCode&&/^[a-f0-9]{64}$/.test(setupLinkCode)){history.replaceState(null,'',location.pathname+location.search)}else{setupLinkCode=null}
+
 const app=$('#app'),content=$('#content'),dialog=$('#dialog');
 async function request(scope,op,body={}){
  const r=await fetch('/api/labs',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',body:JSON.stringify({scope,op,...body})});
@@ -26,7 +30,7 @@ async function gate(message=''){
  version++;actor=null;overview=null;cache={};app.hidden=true;content.replaceChildren();$('#gate').hidden=false;$('#gateError').textContent=message;
  if(dialog.open)dialog.close();clearSensitive();$('#setupForm').hidden=true;$('#loginForm').hidden=false;$('#backLogin').hidden=true;$('#gateTitle').textContent='Welcome back.';$('#gateDescription').textContent='Sign in to manage your products, customers and infrastructure.';
  $('#enroll').hidden=true;$('#staffEnroll').hidden=false;
- try{const d=await request('auth','setup.status');$('#enroll').hidden=!d.available;}catch(e){if(!message)$('#gateError').textContent='Could not check owner enrollment. Refresh to retry.';}
+ try{const d=await request('auth','setup.status');$('#enroll').hidden=!d.available;if(d.available&&setupLinkCode){enrollMode('setup');$('#setupCode').value=setupLinkCode;$('#setupCode').closest('label').hidden=true;$('#setupEmail').value='launchlinedevelopment@gmail.com';$('#gateDescription').textContent='Your private enrollment link is ready. Create your password to finish setup.';setupLinkCode=null;}else if(setupLinkCode){setupLinkCode=null;$('#gateError').textContent='Owner setup is closed. Sign in with your existing account.';}}catch(e){if(!message)$('#gateError').textContent='Could not check owner enrollment. Refresh to retry.';}
 }
 async function start(){
  try{actor=await request('auth','me');if(!roleAllowed())return gate('Staff account required.');$('#gate').hidden=true;app.hidden=false;clearSensitive();$('#who').textContent=actor.email;$('#avatar').textContent=actor.email[0].toUpperCase();$('#role').textContent=actor.role[0].toUpperCase()+actor.role.slice(1);
@@ -38,7 +42,7 @@ $('#loginForm').onsubmit=async e=>{
  try{await request('auth','login',data);await start()}catch(e){$('#gateError').textContent=e.message}finally{busyForm(form,false)}
 };
 function enrollMode(mode){
- enrollmentMode=mode;
+ enrollmentMode=mode;$('#setupCode').closest('label').hidden=false;
  $('#gateTitle').textContent=mode==='setup'?'Create your owner account':'Accept staff invitation';$('#gateDescription').textContent='Enter your one-time enrollment code and create a password.';$('#enrollSubmit').textContent=mode==='setup'?'Enroll owner':'Enroll staff';$('#staffEnroll').hidden=true;$('#loginForm').hidden=true;$('#setupForm').hidden=false;$('#enroll').hidden=true;$('#backLogin').hidden=false;$('#gateError').textContent='';
 }
 $('#enroll').onclick=()=>enrollMode('setup');$('#staffEnroll').onclick=()=>enrollMode('staff.accept');
