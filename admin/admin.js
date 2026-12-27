@@ -6,8 +6,8 @@ const clock=x=>x?new Date(x).toLocaleString(undefined,{month:'short',day:'numeri
 const count=x=>Number(x||0).toLocaleString();
 const icons={overview:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',products:'<path d="M12 3 3 8l9 5 9-5-9-5ZM3 8v8l9 5 9-5V8M12 13v8"/>',customers:'<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M20 21v-2a4 4 0 0 0-3-4"/><circle cx="10" cy="7" r="4"/><path d="M17 3a4 4 0 0 1 0 8"/>',billing:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',usage:'<path d="M3 3v18h18M7 15l4-5 4 3 5-7"/>',displays:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',tickets:'<path d="M3 13v-2a9 9 0 0 1 18 0v2m-18 0v3a2 2 0 0 0 2 2h2v-7H5a2 2 0 0 0-2 2Zm18 0v3a2 2 0 0 1-2 2h-2v-7h2a2 2 0 0 1 2 2ZM17 18v1a2 2 0 0 1-2 2h-3"/>',audit:'<path d="M5 4h14v17H5zM9 9h6m-6 4h6m-6 4h4"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.2 2.2m8.4 8.4 2.2 2.2m0-12.8-2.2 2.2m-8.4 8.4-2.2 2.2"/>',lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>',plus:'<path d="M12 5v14M5 12h14"/>'};
 const icon=n=>'<svg viewBox="0 0 24 24" class="btn-icon" aria-hidden="true">'+(icons[n]||icons.products)+'</svg>';
-const nav=[['overview','Overview'],['products','Products'],['customers','Customers'],['billing','Subscriptions'],['usage','AI & costs'],['displays','Displays'],['tickets','Support'],['audit','Audit log'],['settings','Settings']];
-let actor=null,overview=null,current='overview',productFilter='',version=0,setupHex='',toastTimer,modalWork=false;
+const nav=[['overview','Overview'],['products','Products'],['customers','Customers'],['billing','Subscriptions'],['usage','AI & costs'],['displays','Displays'],['tickets','Support'],['audit','Audit log'],['team','Team & permissions'],['settings','Settings']];
+let actor=null,overview=null,current='overview',productFilter='',version=0,setupHex='',enrollmentMode='setup',toastTimer,modalWork=false;
 let cache={};
 const app=$('#app'),content=$('#content'),dialog=$('#dialog');
 async function request(scope,op,body={}){
@@ -25,7 +25,7 @@ function clearSensitive(){for(const p of ['#password','#otp','#setupCode','#setu
 async function gate(message=''){
  version++;actor=null;overview=null;cache={};app.hidden=true;content.replaceChildren();$('#gate').hidden=false;$('#gateError').textContent=message;
  if(dialog.open)dialog.close();clearSensitive();$('#setupForm').hidden=true;$('#loginForm').hidden=false;$('#backLogin').hidden=true;$('#gateTitle').textContent='Welcome back.';$('#gateDescription').textContent='Sign in to manage your products, customers and infrastructure.';
- $('#enroll').hidden=true;
+ $('#enroll').hidden=true;$('#staffEnroll').hidden=false;
  try{const d=await request('auth','setup.status');$('#enroll').hidden=!d.available;}catch{}
 }
 async function start(){
@@ -38,15 +38,17 @@ $('#loginForm').onsubmit=async e=>{
  try{await request('auth','login',data);await start()}catch(e){$('#gateError').textContent=e.message;$('#otp').value=''}finally{busyForm(form,false)}
 };
 function base32(bytes){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits=0,value=0,out='';for(const b of bytes){value=(value<<8)|b;bits+=8;while(bits>=5){out+=alphabet[(value>>>(bits-5))&31];bits-=5;}}if(bits)out+=alphabet[(value<<(5-bits))&31];return out}
-$('#enroll').onclick=()=>{
+function enrollMode(mode){
+ enrollmentMode=mode;
  const bytes=crypto.getRandomValues(new Uint8Array(20));setupHex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
- $('#totpKey').textContent=base32(bytes);$('#gateTitle').textContent='Create your owner account';$('#gateDescription').textContent='This is a one-time enrollment. Use your setup code and authenticator.';$('#loginForm').hidden=true;$('#setupForm').hidden=false;$('#enroll').hidden=true;$('#backLogin').hidden=false;$('#gateError').textContent='';
-};
+ $('#totpKey').textContent=base32(bytes);$('#gateTitle').textContent=mode==='setup'?'Create your owner account':'Accept staff invitation';$('#gateDescription').textContent='Use your one-time enrollment code and authenticator.';$('#enrollSubmit').textContent=mode==='setup'?'Enroll owner':'Enroll staff';$('#staffEnroll').hidden=true;$('#loginForm').hidden=true;$('#setupForm').hidden=false;$('#enroll').hidden=true;$('#backLogin').hidden=false;$('#gateError').textContent='';
+}
+$('#enroll').onclick=()=>enrollMode('setup');$('#staffEnroll').onclick=()=>enrollMode('staff.accept');
 $('#copyKey').onclick=()=>navigator.clipboard.writeText($('#totpKey').textContent).then(()=>toast('Authenticator key copied.')).catch(()=>toast('Select the key to copy manually.',true));
 $('#backLogin').onclick=()=>gate();
 $('#setupForm').onsubmit=async e=>{
  e.preventDefault();const form=e.currentTarget;const data={email:$('#setupEmail').value,password:$('#setupPassword').value,code:$('#setupCode').value,otp:$('#setupOtp').value,totpHex:setupHex};busyForm(form,true);$('#gateError').textContent='';
- try{await request('auth','setup',data);await start()}catch(e){$('#gateError').textContent=e.message}finally{busyForm(form,false)}
+ try{await request('auth',enrollmentMode,data);await start()}catch(e){$('#gateError').textContent=e.message}finally{busyForm(form,false)}
 };
 $('#signOut').onclick=async()=>{try{await request('auth','logout');await gate('Signed out.')}catch(e){toast(e.message,true)}};
 $('#menu').onclick=()=>$('#sidebar').classList.toggle('open');
@@ -64,7 +66,7 @@ function filtered(list){return productFilter?list.filter(x=>x.product===productF
 function products(){return overview?.products||[]}
 function getProduct(){return products().find(p=>p.slug===productFilter)}
 function sidebar(){
- $('#nav').innerHTML=nav.filter(([k])=>manager()||k==='tickets').map(([k,t])=>'<button class="nav-item '+(current===k&&!productFilter?'active':'')+'" data-page="'+k+'">'+icon(k)+esc(t)+'</button>').join('');
+ $('#nav').innerHTML=nav.filter(([k])=>(manager()||k==='tickets')&&(k!=='team'||owner())).map(([k,t])=>'<button class="nav-item '+(current===k&&!productFilter?'active':'')+'" data-page="'+k+'">'+icon(k)+esc(t)+'</button>').join('');
  $('#productNav').innerHTML=manager()?products().map(p=>'<button class="nav-item '+(current==='product'&&p.slug===productFilter?'active':'')+'" data-product="'+esc(p.slug)+'"><span class="product-mark">'+esc(p.name[0])+'</span><span>'+esc(p.name)+'</span></button>').join(''):'';
  $('#addProduct').hidden=!owner();
  $('#currentPage').textContent=current==='product'?(getProduct()?.name||'Product'):nav.find(n=>n[0]===current)?.[1]||'Overview';
@@ -77,7 +79,7 @@ async function loadView(){
  const v=++version;$('#refresh').disabled=true;content.innerHTML='<div class="empty"><div class="spinner"></div><p>Loading workspace…</p></div>';
  try{
   if(manager())overview=await admin('overview');
-  const keys={overview:['usage'],products:[],product:['usage'],customers:['customers'],billing:['billing'],usage:['usage'],displays:['displays'],tickets:['tickets'],audit:['audit'],settings:[]}[current]||[];
+  const keys={overview:['usage'],products:[],product:['usage'],customers:['customers'],billing:['billing'],usage:['usage'],displays:['displays'],tickets:['tickets'],audit:['audit'],team:['team'],settings:[]}[current]||[];
   const data=await Promise.all(keys.map(async key=>[key,await admin(key)]));
   if(v!==version)return;
   for(const [key,val] of data)cache[key]=val;
@@ -148,13 +150,19 @@ function audit(){
  return pageHead('Audit log','Read-only administrative activity. UTC timestamps are shown in your local time.')+
  panel('Recent events','Last 100 audit records',table(['Time','Action','Actor','Product','Details'],rows.map(r=>[clock(r.created_at),'<strong>'+esc(r.action)+'</strong>',esc(r.actor||'System'),esc(r.product||'—'),'<small>'+esc(JSON.stringify(r.detail||{}))+'</small>']),'No recorded actions','Administrative changes will appear here.','audit'),searchField());
 }
+function team(){
+ const rows=cache.team?.team||[];
+ return pageHead('Team & permissions','Manage staff access to the shared Labs workspace.',button('Invite staff','inviteStaff','primary'))+
+ panel('Staff directory',count(rows.length)+' staff accounts',table(['Account','Role','Status','Created',''],rows.map(r=>['<strong>'+esc(r.email)+'</strong>',esc(r.role),r.disabled?pill('Disabled','bad'):r.email_verified_at?pill('Enrolled','good'):pill('Awaiting enrollment','warn'),date(r.created_at),r.role!=='owner'&&!r.disabled?button('Disable','disableStaff:'+r.id,'danger'):'']),'No staff','Enroll a staff account to begin.','customers'))+
+ panel('Role permissions','Least-privilege access','<div class="panel-body">'+status('Owner','All management and owner-only budget, team and product actions','Full access','good')+status('Admin','Customers, reports, support and display management','Management','')+status('Support','Support ticket inbox and resolution','Limited','')+'</div>');
+}
 function settings(){
  return pageHead('Settings','Manage workspace access and infrastructure status.')+
  panel('Account','Your current session','<div class="panel-body">'+status('Signed in as',actor.email,actor.role,'good')+status('Authentication','Password + time-based authenticator','Required','good')+status('Public registration','Invite-only preview','Closed','good')+'</div>')+
  panel('Integrations','Current platform configuration','<div class="panel-body">'+status('Database','Dedicated Labs data and audit schema','Connected','good')+status('Stripe billing','Sandbox only',overview.stripeConfigured?'Configured':'Not connected',overview.stripeConfigured?'good':'warn')+status('Email delivery','Manual invitation delivery','Pending','warn')+status('Legacy usage migration','Separate private preview ledger','Pending','warn')+'</div>')+
- '<div class="callout">Administrator enrollment and session protection are enforced by the server. Staff provisioning, live billing, email automation and display payment entitlements remain pending.</div>';
+ '<div class="callout">Administrator enrollment and session protection are enforced by the server. Staff invitations require password and authenticator enrollment. Live billing, email automation and display payment entitlements remain pending.</div>';
 }
-function render(){const pages={overview:dashboards,products:()=>pageHead('Products','Manage the Labs product catalog.',owner()?button('Add product','addProduct','primary'):'')+panel('Product directory','Connected and planned products',productTable()),product,customers,billing,usage,displays,tickets,audit,settings};content.innerHTML=(pages[current]||dashboards)();const search=$('#tableSearch');if(search)search.oninput=()=>{const q=search.value.toLowerCase();for(const row of content.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(q)}}
+function render(){const pages={overview:dashboards,products:()=>pageHead('Products','Manage the Labs product catalog.',owner()?button('Add product','addProduct','primary'):'')+panel('Product directory','Connected and planned products',productTable()),product,customers,billing,usage,displays,tickets,audit,team,settings};content.innerHTML=(pages[current]||dashboards)();const search=$('#tableSearch');if(search)search.oninput=()=>{const q=search.value.toLowerCase();for(const row of content.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(q)}}
 function modal(title,body){$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body;$('#modalError').textContent='';if(!dialog.open)dialog.showModal()}
 function closeModal(){if(modalWork)return;dialog.close()}
 $('#closeModal').onclick=closeModal;dialog.oncancel=e=>{if(modalWork)e.preventDefault()};dialog.onclose=()=>{$('#modalBody').replaceChildren();$('#modalError').textContent=''};
@@ -165,12 +173,14 @@ function options(selected){return products().map(p=>'<option value="'+esc(p.slug
 function confirmAction(title,desc,label,fn){form(title,'<div class="callout warn">'+esc(desc)+'</div>',label,fn)}
 const actions={
  refresh:loadView,usage:()=>pick('usage'),
+ inviteStaff:()=>form('Invite staff','<label>Work email<input type="email" name="email" required></label><label>Role<select name="role"><option value="support">Support</option><option value="admin">Administrator</option></select></label><small>Invitation expires after 24 hours. Staff must set a password and authenticator. Share the token securely.</small>','Create staff invitation',async d=>{const r=await admin('staff.invite',Object.fromEntries(d));secret('Staff invitation',[['Invitation code',r.invitation]])}),
  addProduct:()=>form('Add product','<label>Product name<input name="name" maxlength="60" required placeholder="New product"></label><label>Product identifier<input name="product" pattern="[a-z][a-z0-9-]{1,39}" required placeholder="product-name"></label><small>New products are disabled with zero budgets until integrated.</small>','Create product',async d=>{await admin('product.add',Object.fromEntries(d));finish('Product registered.');}),
  invite:()=>form('Private customer invitation','<label>Email address<input type="email" name="email" required placeholder="customer@example.com"></label><label>Product<select name="product">'+options(productFilter||'axel')+'</select></label><label>Plan<select name="plan"><option value="extra">Extra</option><option value="pro">Pro</option></select></label><label class="check-label"><input type="checkbox" name="trial" '+(!products().some(p=>p.slug===(productFilter||'axel')&&p.trials_open)?'disabled':'')+' >7-day trial</label><small>Trial enrollment remains closed until the former preview meter is reconciled. Paid-plan invitations are manual, 30-day preview access and do not charge anyone.</small>','Create invitation',async d=>{const r=await admin('invite',{email:d.get('email'),product:d.get('product'),plan:d.has('trial')?'extra':d.get('plan'),trial:d.has('trial')});secret('Invitation created',[['Account acceptance token',r.invitation],['AXEL access code',r.accessCode]])}),
  toggleAccess:()=>{const p=getProduct();if(!p)return;confirmAction(p.enabled?'Pause invited access':'Enable invited access',p.enabled?'This stops centrally invited members from using the product. The owner preview stays available.':'This enables privately invited AXEL accounts only. Public registration and billing stay closed.','Confirm change',async()=>{await admin('product.enabled',{product:p.slug,enabled:!p.enabled});finish('Access updated.')})},
  editBudget:()=>{const p=getProduct()||products().find(x=>x.slug==='axel');if(!p)return;const fields=[['pro_micros','Pro monthly allowance',1.5],['extra_micros','Extra monthly allowance',3],['trial_micros','Trial allowance',.25],['pool_micros','Monthly trial pool',10]];form('AI budgets · '+p.name,'<div class="form-grid">'+fields.map(([k,n,max])=>'<label>'+n+' ($)<input type="number" min="0" max="'+max+'" step="0.01" name="'+k+'" value="'+(p[k]/1000000).toFixed(2)+'" required></label>').join('')+'<label>Trial length (days)<input type="number" min="1" max="7" name="trial_days" value="'+p.trial_days+'" required></label><label class="check-label"><input type="checkbox" name="ai_enabled" '+(p.ai_enabled?'checked':'')+'> Enable metered AI</label></div><small>Limits may be lowered within the original approved maximums. These affect central accounts only.</small>','Save limits',async d=>{const values=Object.fromEntries(fields.map(([k])=>[k,Math.round(Number(d.get(k))*1000000)]));values.trial_days=Number(d.get('trial_days'));values.ai_enabled=d.has('ai_enabled');await admin('policy',{product:p.slug,values});finish('Budgets updated.')})}
 };
 content.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.productLink)return pick('product',b.dataset.productLink);if(b.dataset.go)return pick(b.dataset.go,productFilter);const [op,id]=(b.dataset.action||'').split(':');if(actions[op])return actions[op]();
+ if(op==='disableStaff')confirmAction('Disable staff access','This immediately invalidates the staff account and its sessions.','Disable staff',async()=>{await admin('staff.disable',{id});finish('Staff access disabled.')});
  if(op==='revoke')confirmAction('Revoke access','This ends the membership’s product access immediately.','Revoke membership',async()=>{await admin('revoke',{id});finish('Access revoked.')});
  if(op==='revokeDisplay')confirmAction('Revoke display','This invalidates the pairing and device credential.','Revoke display',async()=>{await admin('display.revoke',{id});finish('Display revoked.')});
  if(op==='resolve')confirmAction('Resolve ticket','Mark this support ticket resolved.','Resolve',async()=>{await admin('ticket.resolve',{id});finish('Ticket resolved.')});

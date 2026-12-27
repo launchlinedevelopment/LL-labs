@@ -64,6 +64,22 @@ async function setup(req,res,b){
  });
  cookie(res,raw);return {role:'owner'};
 }
+async function staffAccept(req,res,b){
+ await rate('staff-enroll:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),8);
+ const digest=hashToken(b.code);need(digest!=='invalid'&&sec.email(b.email)&&/^[a-f0-9]{40}$/.test(b.totpHex||'')&&/^\d{6}$/.test(b.otp||''),400,'Invalid enrollment');
+ const secret=Buffer.from(b.totpHex,'hex'),step=sec.checkOtp(secret,b.otp);
+ need(step!==null,400,'Authenticator code does not match');
+ let pw;try{pw=await sec.password(b.password)}catch{throw new Http(400,'Password must be 12–128 characters')}
+ const cipher=sec.seal(secret,process.env.LABS_MFA_KEY);
+ const raw=await db.tx(async q=>{
+  const t=first(await q("SELECT t.*,a.email,a.role,a.disabled FROM labs.tokens t JOIN labs.accounts a ON a.id=t.account WHERE t.digest=$1 AND t.purpose='invite' AND t.consumed_at IS NULL AND t.expires_at>now() AND a.role IN ('admin','support') AND a.password_hash IS NULL FOR UPDATE OF t,a",[digest]));
+  need(t&&!t.disabled&&t.email===sec.email(b.email),403,'Staff invitation expired or unavailable');
+  await q('UPDATE labs.accounts SET password_hash=$2,email_verified_at=now(),totp_cipher=$3,last_totp=$4 WHERE id=$1',[t.account,pw,cipher,step]);
+  await q('UPDATE labs.tokens SET consumed_at=now() WHERE account=$1 AND consumed_at IS NULL',[t.account]);
+  await audit(q,t.account,'staff.enroll',null,null);return session(q,t.account);
+ });
+ cookie(res,raw);return {ok:true};
+}
 async function accept(req,b){
  await rate('accept:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),20);
  const digest=hashToken(b.token);need(digest!=='invalid');
@@ -140,6 +156,28 @@ async function admin(a,b){
  }
  need(manager,403,'Administrator access required');
  if(b.op==='invite')return invite(a,b);
+ if(b.op==='team'){
+  need(a.role==='owner',403,'Owner access required');
+  return {team:(await db.query("SELECT id,email,role,disabled,email_verified_at,created_at FROM labs.accounts WHERE role<>'customer' ORDER BY created_at")).rows};
+ }
+ if(b.op==='staff.invite'){
+  const mail=sec.email(b.email);need(a.role==='owner'&&mail&&['admin','support'].includes(b.role),403,'Owner access required');
+  const raw=sec.token();return db.tx(async q=>{
+   const r=first(await q('INSERT INTO labs.accounts(email,role) VALUES($1,$2) ON CONFLICT(email) DO NOTHING RETURNING id',[mail,b.role]));
+   need(r,409,'An account already exists for this email');
+   await q("INSERT INTO labs.tokens(digest,account,purpose,expires_at) VALUES($1,$2,'invite',now()+interval '24 hours')",[sec.hash(raw),r.id]);
+   await audit(q,a.id,b.op,null,r.id,{role:b.role});return {invitation:raw};
+  });
+ }
+ if(b.op==='staff.disable'){
+  need(a.role==='owner'&&uuid(b.id),403,'Owner access required');
+  return db.tx(async q=>{
+   const r=await q("UPDATE labs.accounts SET disabled=true WHERE id=$1 AND role IN ('admin','support') AND NOT disabled",[b.id]);
+   need(r.rowCount===1,404,'Staff account not found');
+   await q('UPDATE labs.tokens SET consumed_at=now() WHERE account=$1 AND consumed_at IS NULL',[b.id]);
+   await audit(q,a.id,b.op,null,b.id);return {ok:true};
+  });
+ }
  if(b.op==='displays')return {displays:(await db.query(`SELECT d.id,d.label,d.mode,d.paired_at,d.revoked_at,d.pair_expires,m.product,a.email FROM labs.displays d JOIN labs.memberships m ON m.id=d.membership JOIN labs.accounts a ON a.id=m.account ORDER BY d.created_at DESC LIMIT 100`)).rows};
  if(b.op==='display.revoke'){
   need(uuid(b.id));return db.tx(async q=>{const d=first(await q('UPDATE labs.displays SET revoked_at=now(),pair_hash=NULL,device_hash=NULL WHERE id=$1 AND revoked_at IS NULL RETURNING membership',[b.id]));need(d,404,'Unknown or revoked display');const m=first(await q('SELECT product FROM labs.memberships WHERE id=$1',[d.membership]));await audit(q,a.id,b.op,m.product,b.id);return {ok:true};});
@@ -199,4 +237,4 @@ async function pair(req,b){
  const digest=hashToken(b.code);need(digest!=='invalid');const raw=sec.token();
  const d=first(await db.query("UPDATE labs.displays SET pair_hash=NULL,device_hash=$2,paired_at=now() WHERE pair_hash=$1 AND pair_expires>now() AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM labs.memberships m JOIN labs.accounts a ON a.id=m.account WHERE m.id=labs.displays.membership AND NOT m.revoked AND NOT a.disabled AND m.ends_at>now()) RETURNING id,mode",[digest,sec.hash(raw)]));need(d,403,'Pair code expired or used');return {...d,deviceToken:raw,preview:true};
 }
-module.exports={Http,need,login,setup,setupStatus,accept,actor,cookie,admin,customer,pair,service,rate,audit};
+module.exports={Http,need,login,setup,setupStatus,staffAccept,accept,actor,cookie,admin,customer,pair,service,rate,audit};

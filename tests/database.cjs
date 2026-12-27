@@ -27,6 +27,18 @@ async function main(){
    assert.equal(owner.role,'owner');assert(!(await s.setupStatus()).available);
    await assert.rejects(()=>s.setup(req,{setHeader(){}},setupInput),e=>e.status===409);
    await assert.rejects(()=>s.login(req,{setHeader(){}},{email:setupInput.email,password:setupInput.password,otp}),e=>e.status===401);
+   const staffMail=mail+'-staff@example.invalid';
+   const inviteStaff=await s.admin(owner,{op:'staff.invite',email:staffMail,role:'support'});
+   const staffHeaders={};
+   await s.staffAccept(req,{setHeader:(k,v)=>staffHeaders[k]=v},{...setupInput,email:staffMail,code:inviteStaff.invitation});
+   const staff=await s.actor({headers:{cookie:staffHeaders['Set-Cookie'].split(';')[0]}});
+   assert.equal(staff.role,'support');assert.equal((await s.admin(staff,{op:'tickets'})).tickets.length,0);
+   await assert.rejects(()=>s.admin(staff,{op:'overview'}),e=>e.status===403);
+   await assert.rejects(()=>s.admin(staff,{op:'team'}),e=>e.status===403);
+   assert.equal((await s.admin(owner,{op:'team'})).team.length,2);
+   await s.admin(owner,{op:'staff.disable',id:staff.id});
+   await assert.rejects(()=>s.actor({headers:{cookie:staffHeaders['Set-Cookie'].split(';')[0]}}),e=>e.status===401);
+
    await assert.rejects(()=>s.admin(owner,{op:'invite',product:'axel',email:mail+'@gmail.com',plan:'extra',trial:true}),e=>e.status===403);
    // The changes stay inside the same transaction and are never committed.
    await q("UPDATE labs.products SET enabled=true WHERE slug='axel'");
