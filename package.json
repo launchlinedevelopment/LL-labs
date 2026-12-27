@@ -1,0 +1,1 @@
+{"name":"launchline-labs","private":true,"scripts":{"test":"node --test tests/backend.cjs","build":"node --test tests/backend.cjs && node backend/stage.cjs"},"dependencies":{"pg":"8.16.3"}}

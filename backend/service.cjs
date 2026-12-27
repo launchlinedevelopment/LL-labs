@@ -1,0 +1,160 @@
+'use strict';
+const db=require('./db.cjs'),sec=require('./security.cjs'),billing=require('./billing.cjs');
+class Http extends Error{constructor(status,message){super(message);this.status=status}}
+const need=(ok,status=400,message='Invalid request')=>{if(!ok)throw new Http(status,message)};
+const first=r=>r.rows[0];
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
+const slug=x=>typeof x==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(x);
+const str=(x,n)=>typeof x==='string'&&x.trim().length>0&&x.length<=n;
+const hashToken=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)?sec.hash(x):'invalid';
+async function rate(key,max,seconds=900){
+ const r=first(await db.query(`INSERT INTO labs.rate_limits(bucket,count,expires_at) VALUES($1,1,now()+$2*interval '1 second') ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN labs.rate_limits.expires_at<=now() THEN 1 ELSE labs.rate_limits.count+1 END, expires_at=CASE WHEN labs.rate_limits.expires_at<=now() THEN excluded.expires_at ELSE labs.rate_limits.expires_at END RETURNING count`,[sec.hash(key),seconds]));
+ need(r.count<=max,429,'Too many attempts. Try later.');
+}
+const audit=(q,actor,action,product,target,detail={})=>q('INSERT INTO labs.audit(actor,action,product,target,detail) VALUES($1,$2,$3,$4,$5)',[actor,action,product,target,JSON.stringify(detail)]);
+async function session(q,id){const raw=sec.token();await q("INSERT INTO labs.tokens(digest,account,purpose,expires_at) VALUES($1,$2,'session',now()+interval '8 hours')",[sec.hash(raw),id]);return raw;}
+async function actor(req){
+ const raw=(req.headers.cookie||'').split(';').map(s=>s.trim()).find(s=>s.startsWith('__Host-labs_session='))?.slice('__Host-labs_session='.length);
+ const a=first(await db.query(`SELECT a.id,a.role,a.email FROM labs.tokens t JOIN labs.accounts a ON a.id=t.account WHERE t.digest=$1 AND purpose='session' AND consumed_at IS NULL AND expires_at>now() AND NOT a.disabled`,[hashToken(raw)]));
+ need(a,401,'Sign in required');return a;
+}
+function cookie(res,raw){res.setHeader('Set-Cookie','__Host-labs_session='+raw+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+ (raw?28800:0));}
+async function login(req,res,b){
+ const mail=sec.email(b.email);need(mail&&str(b.password,128));
+ // Use platform-supplied client IP plus account-specific limit; persistent across instances.
+ await rate('login-ip:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),30);
+ await rate('login-email:'+mail,8);
+ const a=first(await db.query('SELECT * FROM labs.accounts WHERE email=$1',[mail]));
+ need(await sec.verify(b.password,a?.password_hash)&&a&&!a.disabled&&a.email_verified_at,401,'Invalid sign-in');
+ const raw=await db.tx(async q=>{
+  const locked=first(await q('SELECT * FROM labs.accounts WHERE id=$1 FOR UPDATE',[a.id]));
+  need(locked&&!locked.disabled&&locked.password_hash===a.password_hash,401,'Invalid sign-in');
+  if(locked.role!=='customer'){
+   need(locked.totp_cipher,403,'Administrator MFA enrollment required');
+   const n=sec.checkOtp(sec.open(locked.totp_cipher,process.env.LABS_MFA_KEY),b.otp,Number(locked.last_totp));
+   need(n!==null,401,'Invalid or used verification code');
+   await q('UPDATE labs.accounts SET last_totp=$2 WHERE id=$1',[a.id,n]);
+  }
+  await audit(q,a.id,'login',null,null);return session(q,a.id);
+ });
+ cookie(res,raw);return {role:a.role};
+}
+async function accept(req,b){
+ await rate('accept:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),20);
+ const digest=hashToken(b.token);need(digest!=='invalid');
+ let pw;try{pw=await sec.password(b.password)}catch{throw new Http(400,'Password must be 12–128 characters')}
+ return db.tx(async q=>{
+  const t=first(await q("SELECT t.*,a.role,a.disabled FROM labs.tokens t JOIN labs.accounts a ON a.id=t.account WHERE digest=$1 AND purpose IN ('invite','reset') AND consumed_at IS NULL AND expires_at>now() FOR UPDATE OF t,a",[digest]));
+  need(t&&!t.disabled&&t.role==='customer',403,'Invitation expired or unavailable');
+  await q('UPDATE labs.accounts SET password_hash=$2,email_verified_at=COALESCE(email_verified_at,now()) WHERE id=$1',[t.account,pw]);
+  await q('UPDATE labs.tokens SET consumed_at=now() WHERE account=$1 AND consumed_at IS NULL',[t.account]);
+  await audit(q,t.account,t.purpose==='invite'?'invite.accept':'password.reset',null,null);return {accepted:true};
+ });
+}
+async function invite(a,b){
+ const mail=sec.email(b.email);need(mail&&slug(b.product)&&['pro','extra'].includes(b.plan)&&typeof b.trial==='boolean');
+ const invitation=sec.token(),access='labs-'+sec.token();
+ return db.tx(async q=>{
+  const policy=first(await q('SELECT p.*,pr.enabled FROM labs.policies p JOIN labs.products pr ON pr.slug=p.product WHERE p.product=$1 FOR UPDATE',[b.product]));
+  need(policy,404,'Unknown product');need(!b.trial||policy.trials_open,403,'Trials are closed');
+  if(b.trial)need(b.plan==='extra',400,'Trials use Extra');
+  let account=first(await q("INSERT INTO labs.accounts(email) VALUES($1) ON CONFLICT(email) DO NOTHING RETURNING id,role",[mail]));
+  if(!account)account=first(await q('SELECT id,role,email_verified_at FROM labs.accounts WHERE email=$1 FOR UPDATE',[mail]));
+  need(account.role==='customer',403,'Cannot invite staff as customers');
+  if(b.trial){let c=await q('INSERT INTO labs.trial_claims(product,email_hash) VALUES($1,$2) ON CONFLICT DO NOTHING',[b.product,sec.hash(sec.trialEmail(mail))]);need(c.rowCount===1,409,'Trial already issued');}
+  const m=first(await q(`INSERT INTO labs.memberships(product,account,plan,trial,starts_at,ends_at,access_hash) VALUES($1,$2,$3,$4,now(),now()+$5*interval '1 day',$6) ON CONFLICT(product,account) DO NOTHING RETURNING id`,[b.product,account.id,b.plan,b.trial,b.trial?policy.trial_days:30,sec.hash(access)]));
+  need(m,409,'Account already has product access');
+  if(!account.email_verified_at)await q("INSERT INTO labs.tokens(digest,account,purpose,expires_at) VALUES($1,$2,'invite',now()+interval '24 hours')",[sec.hash(invitation),account.id]);
+  await audit(q,a.id,'membership.invite',b.product,m.id,{trial:b.trial,plan:b.plan});
+  return {membership:m.id,invitation:account.email_verified_at?null:invitation,accessCode:access,delivery:'Send invitation securely to the verified intended email. No email is sent by this endpoint.'};
+ });
+}
+async function service(b){
+ // Access only by AXEL server credential. Never return a roster or customer emails.
+ if(b.op==='resolve'){
+  need((b.digest&&/^[a-f0-9]{64}$/.test(b.digest))||(b.tag&&/^[a-f0-9]{64}$/.test(b.tag)));
+  const r=first(await db.query(`SELECT m.id::text,m.access_hash,m.plan,m.trial,extract(epoch from m.starts_at)*1000 AS start,extract(epoch from m.ends_at)*1000 AS "end" FROM labs.memberships m JOIN labs.accounts a ON a.id=m.account JOIN labs.products p ON p.slug=m.product WHERE m.product='axel' AND p.enabled AND a.email_verified_at IS NOT NULL AND NOT a.disabled AND NOT m.revoked AND now()>=m.starts_at AND now()<m.ends_at AND (m.access_hash=$1 OR encode(sha256(convert_to(m.id::text,'UTF8')),'hex')=$2)`,[b.digest||'',b.tag||'']));
+  return {member:r?{id:r.id,codeHash:r.access_hash,plan:r.plan,trial:r.trial,start:Math.floor(Number(r.start)),end:Math.floor(Number(r.end)),central:true}:null};
+ }
+ need(uuid(b.membership));
+ return db.tx(async q=>{
+  await q("SELECT pg_advisory_xact_lock(hashtext('labs-budget-axel'))");
+  const p=first(await q(`SELECT m.*,p.pro_micros,p.extra_micros,p.trial_micros,p.pool_micros,p.ai_enabled,pr.enabled,a.disabled FROM labs.memberships m JOIN labs.policies p ON p.product=m.product JOIN labs.products pr ON pr.slug=m.product JOIN labs.accounts a ON a.id=m.account WHERE m.id=$1 AND m.product='axel' FOR UPDATE OF m`,[b.membership]));
+  need(p,403,'Account unavailable');
+  if(b.op==='settle'){
+   need(uuid(b.hold)&&Number.isSafeInteger(b.actual)&&b.actual>=0&&b.actual<=100000000);
+   const updated=await q('UPDATE labs.usage_holds SET actual=$3 WHERE id=$1 AND membership=$2 AND actual IS NULL',[b.hold,p.id,b.actual]);need(updated.rowCount===1,409,'Unknown or settled reservation');return {ok:true};
+  }
+  need(p.enabled&&!p.disabled&&!p.revoked&&new Date(p.starts_at)<=new Date()&&new Date(p.ends_at)>new Date(),403,'Access period ended');
+  const limit=p.trial?p.trial_micros:p.plan==='extra'?p.extra_micros:p.pro_micros;
+  const spent=Number(first(await q('SELECT COALESCE(sum(COALESCE(actual,reserved)),0) AS spent FROM labs.usage_holds WHERE membership=$1 AND period_start=$2',[p.id,p.starts_at])).spent);
+  const pool=Number(first(await q(`SELECT COALESCE(sum(COALESCE(h.actual,h.reserved)),0) AS spent FROM labs.usage_holds h JOIN labs.memberships m ON m.id=h.membership WHERE m.product='axel' AND m.trial AND h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date`)).spent);
+  if(b.op==='summary')return {plan:p.plan,trial:p.trial,ends:+new Date(p.ends_at),remaining:limit?Math.max(0,Math.floor(100*(limit-spent)/limit)):0,poolFull:p.trial&&pool>=p.pool_micros};
+  need(b.op==='reserve'&&Number.isSafeInteger(b.cost)&&b.cost>0&&b.cost<=3000000);
+  need(p.ai_enabled&&spent+b.cost<=limit&&(!p.trial||pool+b.cost<=p.pool_micros),429,'AI allowance reached. Direct controls still work.');
+  const hold=first(await q("INSERT INTO labs.usage_holds(membership,period_start,pool_month,reserved) VALUES($1,$2,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$3) RETURNING id",[p.id,p.starts_at,b.cost]));
+  return {hold:hold.id};
+ });
+}
+async function admin(a,b){
+ need(['owner','admin','support'].includes(a.role),403,'Staff access required');
+ const manager=['owner','admin'].includes(a.role);
+ if(b.op==='overview'){
+  need(manager,403,'Administrator access required');
+  const products=(await db.query(`SELECT p.*,pol.pro_cents,pol.extra_cents,pol.display_cents,pol.pro_micros,pol.extra_micros,pol.trial_micros,pol.pool_micros,pol.trial_days,pol.trials_open,pol.ai_enabled,
+  (SELECT count(*) FROM labs.memberships m WHERE m.product=p.slug AND NOT m.revoked AND m.ends_at>now()) AS active_memberships,
+  (SELECT count(*) FROM labs.memberships m WHERE m.product=p.slug AND m.trial AND NOT m.revoked AND m.ends_at>now()) AS active_trials,
+  (SELECT COALESCE(sum(COALESCE(h.actual,h.reserved)),0) FROM labs.usage_holds h JOIN labs.memberships m ON h.membership=m.id WHERE m.product=p.slug AND h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date) AS ai_micros,
+  (SELECT count(*) FROM labs.displays d JOIN labs.memberships m ON m.id=d.membership WHERE m.product=p.slug AND d.paired_at IS NOT NULL AND d.revoked_at IS NULL) AS displays
+  FROM labs.products p JOIN labs.policies pol ON pol.product=p.slug ORDER BY p.slug`)).rows;
+  return {products,billingMode:'test-only',stripeConfigured:billing.configured(),verifiedRevenue:null,legacyPreviewUsageIncluded:false};
+ }
+ if(b.op==='tickets')return {tickets:(await db.query('SELECT id,product,subject,body,status,created_at FROM labs.tickets ORDER BY created_at DESC LIMIT 100')).rows};
+ if(b.op==='ticket.resolve'){
+  need(uuid(b.id));return db.tx(async q=>{const row=first(await q("UPDATE labs.tickets SET status='resolved' WHERE id=$1 RETURNING product",[b.id]));need(row,404,'Ticket not found');await audit(q,a.id,b.op,row.product,b.id);return {ok:true};});
+ }
+ need(manager,403,'Administrator access required');
+ if(b.op==='invite')return invite(a,b);
+ if(b.op==='customers')return {customers:(await db.query('SELECT a.id,a.email,a.disabled,a.created_at,m.id AS membership,m.product,m.plan,m.trial,m.ends_at,m.revoked FROM labs.accounts a LEFT JOIN labs.memberships m ON m.account=a.id WHERE a.role=\'customer\' ORDER BY a.created_at DESC LIMIT 100')).rows};
+ if(b.op==='audit')return {events:(await db.query('SELECT * FROM labs.audit ORDER BY id DESC LIMIT 100')).rows};
+ if(b.op==='billing')return {mode:'test',subscriptions:(await db.query('SELECT * FROM labs.billing_test ORDER BY updated_at DESC LIMIT 100')).rows};
+ if(b.op==='policy'){
+  need(a.role==='owner'&&slug(b.product),403,'Owner access required');
+  const fields={pro_micros:1500000,extra_micros:3000000,trial_micros:250000,pool_micros:10000000,trial_days:7};
+  const values=Object.entries(b.values||{});need(values.length>0&&values.every(([k,v])=>Object.hasOwn(fields,k)&&Number.isSafeInteger(v)&&v>=(k==='trial_days'?1:0)&&v<=fields[k]||k==='ai_enabled'&&typeof v==='boolean'));
+  return db.tx(async q=>{const update=await q('UPDATE labs.policies SET '+values.map(([k],i)=>k+'=$'+(i+2)).join(',')+' WHERE product=$1',[b.product,...values.map(x=>x[1])]);need(update.rowCount===1,404,'Unknown product');await audit(q,a.id,b.op,b.product,null,Object.fromEntries(values));return {ok:true};});
+ }
+ if(b.op==='revoke'){
+  need(uuid(b.id));return db.tx(async q=>{const row=first(await q('UPDATE labs.memberships SET revoked=true WHERE id=$1 RETURNING product',[b.id]));need(row,404,'Not found');await audit(q,a.id,b.op,row.product,b.id);return {ok:true};});
+ }
+ if(b.op==='reset'){
+  need(uuid(b.id));const raw=sec.token();return db.tx(async q=>{const row=first(await q("SELECT id FROM labs.accounts WHERE id=$1 AND role='customer' AND email_verified_at IS NOT NULL AND NOT disabled FOR UPDATE",[b.id]));need(row,404,'Not found');await q("UPDATE labs.tokens SET consumed_at=now() WHERE account=$1 AND purpose='reset' AND consumed_at IS NULL",[b.id]);await q("INSERT INTO labs.tokens(digest,account,purpose,expires_at) VALUES($1,$2,'reset',now()+interval '30 minutes')",[sec.hash(raw),b.id]);await audit(q,a.id,b.op,null,b.id);return {resetToken:raw};});
+ }
+ if(b.op==='test.checkout'){
+  need(uuid(b.id));need(billing.configured(),503,'Sandbox billing not configured');
+  const m=first(await db.query('SELECT m.id,m.plan,m.product,p.pro_cents,p.extra_cents FROM labs.memberships m JOIN labs.policies p ON p.product=m.product WHERE m.id=$1',[b.id]));need(m,404,'Unknown membership');
+  const r=await billing.checkout({membership:m.id,plan:m.plan,cents:m.plan==='extra'?m.extra_cents:m.pro_cents,product:m.product});await audit(db.query,a.id,b.op,m.product,m.id,{session:r.id});return r;
+ }
+ throw new Http(400,'Unknown admin operation');
+}
+async function customer(a,b){
+ need(a.role==='customer',403,'Customer role required');need(uuid(b.membership));
+ const m=first(await db.query('SELECT id,product FROM labs.memberships WHERE id=$1 AND account=$2 AND NOT revoked AND starts_at<=now() AND ends_at>now()',[b.membership,a.id]));need(m,404,'Membership unavailable');
+ if(b.op==='ticket'){need(str(b.subject,120)&&str(b.body,3000));const row=first(await db.query('INSERT INTO labs.tickets(product,account,subject,body) VALUES($1,$2,$3,$4) RETURNING id',[m.product,a.id,b.subject,b.body]));return row;}
+ if(b.op==='display.pair'){
+  // Pairing can be exercised by invitees during development; no paid display claim is made.
+  need(str(b.label,60)&&['desktop','projection','wall','tv'].includes(b.mode));const code=sec.token();
+  return db.tx(async q=>{await q('SELECT id FROM labs.memberships WHERE id=$1 FOR UPDATE',[m.id]);const n=first(await q('SELECT count(*) AS n FROM labs.displays WHERE membership=$1 AND revoked_at IS NULL AND (paired_at IS NOT NULL OR pair_expires>now())',[m.id]));need(Number(n.n)<5,429,'Preview display limit reached');
+   const d=first(await q("INSERT INTO labs.displays(membership,label,mode,pair_hash,pair_expires) VALUES($1,$2,$3,$4,now()+interval '5 minutes') RETURNING id",[m.id,b.label,b.mode,sec.hash(code)]));await audit(q,a.id,b.op,m.product,d.id);return {id:d.id,pairingCode:code,preview:true};});
+ }
+ if(b.op==='display.revoke'){
+  need(uuid(b.id));return db.tx(async q=>{const d=await q('UPDATE labs.displays SET revoked_at=now(),pair_hash=NULL,device_hash=NULL WHERE id=$1 AND membership=$2 AND revoked_at IS NULL',[b.id,m.id]);need(d.rowCount===1,404,'Unknown screen');await audit(q,a.id,b.op,m.product,b.id);return {ok:true};});
+ }
+ throw new Http(400,'Unknown customer operation');
+}
+async function pair(req,b){
+ await rate('pair:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),20);
+ const digest=hashToken(b.code);need(digest!=='invalid');const raw=sec.token();
+ const d=first(await db.query("UPDATE labs.displays SET pair_hash=NULL,device_hash=$2,paired_at=now() WHERE pair_hash=$1 AND pair_expires>now() AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM labs.memberships m JOIN labs.accounts a ON a.id=m.account WHERE m.id=labs.displays.membership AND NOT m.revoked AND NOT a.disabled AND m.ends_at>now()) RETURNING id,mode",[digest,sec.hash(raw)]));need(d,403,'Pair code expired or used');return {...d,deviceToken:raw,preview:true};
+}
+module.exports={Http,need,login,accept,actor,cookie,admin,customer,pair,service,rate,audit};

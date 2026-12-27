@@ -21,5 +21,7 @@
       "source": "/axel/app/:asset",
       "destination": "https://axel-sand.vercel.app/app/:asset"
     }
-  ]
+  ],
+  "buildCommand": "npm run build",
+  "outputDirectory": "public"
 }
