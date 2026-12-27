@@ -7,7 +7,7 @@ const count=x=>Number(x||0).toLocaleString();
 const icons={overview:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',products:'<path d="M12 3 3 8l9 5 9-5-9-5ZM3 8v8l9 5 9-5V8M12 13v8"/>',customers:'<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M20 21v-2a4 4 0 0 0-3-4"/><circle cx="10" cy="7" r="4"/><path d="M17 3a4 4 0 0 1 0 8"/>',billing:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',usage:'<path d="M3 3v18h18M7 15l4-5 4 3 5-7"/>',displays:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',tickets:'<path d="M3 13v-2a9 9 0 0 1 18 0v2m-18 0v3a2 2 0 0 0 2 2h2v-7H5a2 2 0 0 0-2 2Zm18 0v3a2 2 0 0 1-2 2h-2v-7h2a2 2 0 0 1 2 2ZM17 18v1a2 2 0 0 1-2 2h-3"/>',audit:'<path d="M5 4h14v17H5zM9 9h6m-6 4h6m-6 4h4"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.2 2.2m8.4 8.4 2.2 2.2m0-12.8-2.2 2.2m-8.4 8.4-2.2 2.2"/>',lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>',plus:'<path d="M12 5v14M5 12h14"/>'};
 const icon=n=>'<svg viewBox="0 0 24 24" class="btn-icon" aria-hidden="true">'+(icons[n]||icons.products)+'</svg>';
 const nav=[['overview','Overview'],['products','Products'],['customers','Customers'],['billing','Subscriptions'],['usage','AI & costs'],['displays','Displays'],['tickets','Support'],['audit','Audit log'],['team','Team & permissions'],['settings','Settings']];
-let actor=null,overview=null,current='overview',productFilter='',version=0,setupHex='',enrollmentMode='setup',toastTimer,modalWork=false;
+let actor=null,overview=null,current='overview',productFilter='',version=0,enrollmentMode='setup',toastTimer,modalWork=false;
 let cache={};
 const app=$('#app'),content=$('#content'),dialog=$('#dialog');
 async function request(scope,op,body={}){
@@ -21,12 +21,12 @@ function toast(text,bad=false){const el=$('#toast');el.textContent=text;el.class
 function roleAllowed(){return actor&&['owner','admin','support'].includes(actor.role)}
 function owner(){return actor?.role==='owner'}
 function manager(){return actor&&['owner','admin'].includes(actor.role)}
-function clearSensitive(){for(const p of ['#password','#otp','#setupCode','#setupPassword','#setupOtp'])$(p).value='';setupHex='';$('#totpKey').textContent='';}
+function clearSensitive(){for(const p of ['#password','#setupCode','#setupPassword'])$(p).value='';}
 async function gate(message=''){
  version++;actor=null;overview=null;cache={};app.hidden=true;content.replaceChildren();$('#gate').hidden=false;$('#gateError').textContent=message;
  if(dialog.open)dialog.close();clearSensitive();$('#setupForm').hidden=true;$('#loginForm').hidden=false;$('#backLogin').hidden=true;$('#gateTitle').textContent='Welcome back.';$('#gateDescription').textContent='Sign in to manage your products, customers and infrastructure.';
  $('#enroll').hidden=true;$('#staffEnroll').hidden=false;
- try{const d=await request('auth','setup.status');$('#enroll').hidden=!d.available;}catch{}
+ try{const d=await request('auth','setup.status');$('#enroll').hidden=!d.available;}catch(e){if(!message)$('#gateError').textContent='Could not check owner enrollment. Refresh to retry.';}
 }
 async function start(){
  try{actor=await request('auth','me');if(!roleAllowed())return gate('Staff account required.');$('#gate').hidden=true;app.hidden=false;clearSensitive();$('#who').textContent=actor.email;$('#avatar').textContent=actor.email[0].toUpperCase();$('#role').textContent=actor.role[0].toUpperCase()+actor.role.slice(1);
@@ -34,20 +34,17 @@ async function start(){
  catch(e){await gate(e.status===401?'':e.message)}
 }
 $('#loginForm').onsubmit=async e=>{
- e.preventDefault();const form=e.currentTarget;const data={email:$('#email').value,password:$('#password').value,otp:$('#otp').value};busyForm(form,true);$('#gateError').textContent='';
- try{await request('auth','login',data);await start()}catch(e){$('#gateError').textContent=e.message;$('#otp').value=''}finally{busyForm(form,false)}
+ e.preventDefault();const form=e.currentTarget;const data={email:$('#email').value,password:$('#password').value};busyForm(form,true);$('#gateError').textContent='';
+ try{await request('auth','login',data);await start()}catch(e){$('#gateError').textContent=e.message}finally{busyForm(form,false)}
 };
-function base32(bytes){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits=0,value=0,out='';for(const b of bytes){value=(value<<8)|b;bits+=8;while(bits>=5){out+=alphabet[(value>>>(bits-5))&31];bits-=5;}}if(bits)out+=alphabet[(value<<(5-bits))&31];return out}
 function enrollMode(mode){
  enrollmentMode=mode;
- const bytes=crypto.getRandomValues(new Uint8Array(20));setupHex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
- $('#totpKey').textContent=base32(bytes);$('#gateTitle').textContent=mode==='setup'?'Create your owner account':'Accept staff invitation';$('#gateDescription').textContent='Use your one-time enrollment code and authenticator.';$('#enrollSubmit').textContent=mode==='setup'?'Enroll owner':'Enroll staff';$('#staffEnroll').hidden=true;$('#loginForm').hidden=true;$('#setupForm').hidden=false;$('#enroll').hidden=true;$('#backLogin').hidden=false;$('#gateError').textContent='';
+ $('#gateTitle').textContent=mode==='setup'?'Create your owner account':'Accept staff invitation';$('#gateDescription').textContent='Enter your one-time enrollment code and create a password.';$('#enrollSubmit').textContent=mode==='setup'?'Enroll owner':'Enroll staff';$('#staffEnroll').hidden=true;$('#loginForm').hidden=true;$('#setupForm').hidden=false;$('#enroll').hidden=true;$('#backLogin').hidden=false;$('#gateError').textContent='';
 }
 $('#enroll').onclick=()=>enrollMode('setup');$('#staffEnroll').onclick=()=>enrollMode('staff.accept');
-$('#copyKey').onclick=()=>navigator.clipboard.writeText($('#totpKey').textContent).then(()=>toast('Authenticator key copied.')).catch(()=>toast('Select the key to copy manually.',true));
 $('#backLogin').onclick=()=>gate();
 $('#setupForm').onsubmit=async e=>{
- e.preventDefault();const form=e.currentTarget;const data={email:$('#setupEmail').value,password:$('#setupPassword').value,code:$('#setupCode').value,otp:$('#setupOtp').value,totpHex:setupHex};busyForm(form,true);$('#gateError').textContent='';
+ e.preventDefault();const form=e.currentTarget;const data={email:$('#setupEmail').value,password:$('#setupPassword').value,code:$('#setupCode').value};busyForm(form,true);$('#gateError').textContent='';
  try{await request('auth',enrollmentMode,data);await start()}catch(e){$('#gateError').textContent=e.message}finally{busyForm(form,false)}
 };
 $('#signOut').onclick=async()=>{try{await request('auth','logout');await gate('Signed out.')}catch(e){toast(e.message,true)}};
@@ -158,9 +155,9 @@ function team(){
 }
 function settings(){
  return pageHead('Settings','Manage workspace access and infrastructure status.')+
- panel('Account','Your current session','<div class="panel-body">'+status('Signed in as',actor.email,actor.role,'good')+status('Authentication','Password + time-based authenticator','Required','good')+status('Public registration','Invite-only preview','Closed','good')+'</div>')+
+ panel('Account','Your current session','<div class="panel-body">'+status('Signed in as',actor.email,actor.role,'good')+status('Authentication','Password (rate-limited)','Required','good')+status('Public registration','Invite-only preview','Closed','good')+'</div>')+
  panel('Integrations','Current platform configuration','<div class="panel-body">'+status('Database','Dedicated Labs data and audit schema','Connected','good')+status('Stripe billing','Sandbox only',overview.stripeConfigured?'Configured':'Not connected',overview.stripeConfigured?'good':'warn')+status('Email delivery','Manual invitation delivery','Pending','warn')+status('Legacy usage migration','Separate private preview ledger','Pending','warn')+'</div>')+
- '<div class="callout">Administrator enrollment and session protection are enforced by the server. Staff invitations require password and authenticator enrollment. Live billing, email automation and display payment entitlements remain pending.</div>';
+ '<div class="callout">Administrator enrollment and session protection are enforced by the server. Staff invitations require a one-time code and password. Live billing, email automation and display payment entitlements remain pending.</div>';
 }
 function render(){const pages={overview:dashboards,products:()=>pageHead('Products','Manage the Labs product catalog.',owner()?button('Add product','addProduct','primary'):'')+panel('Product directory','Connected and planned products',productTable()),product,customers,billing,usage,displays,tickets,audit,team,settings};content.innerHTML=(pages[current]||dashboards)();const search=$('#tableSearch');if(search)search.oninput=()=>{const q=search.value.toLowerCase();for(const row of content.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(q)}}
 function modal(title,body){$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body;$('#modalError').textContent='';if(!dialog.open)dialog.showModal()}
@@ -173,7 +170,7 @@ function options(selected){return products().map(p=>'<option value="'+esc(p.slug
 function confirmAction(title,desc,label,fn){form(title,'<div class="callout warn">'+esc(desc)+'</div>',label,fn)}
 const actions={
  refresh:loadView,usage:()=>pick('usage'),
- inviteStaff:()=>form('Invite staff','<label>Work email<input type="email" name="email" required></label><label>Role<select name="role"><option value="support">Support</option><option value="admin">Administrator</option></select></label><small>Invitation expires after 24 hours. Staff must set a password and authenticator. Share the token securely.</small>','Create staff invitation',async d=>{const r=await admin('staff.invite',Object.fromEntries(d));secret('Staff invitation',[['Invitation code',r.invitation]])}),
+ inviteStaff:()=>form('Invite staff','<label>Work email<input type="email" name="email" required></label><label>Role<select name="role"><option value="support">Support</option><option value="admin">Administrator</option></select></label><small>Invitation expires after 24 hours. Staff must set a password. Share the token securely.</small>','Create staff invitation',async d=>{const r=await admin('staff.invite',Object.fromEntries(d));secret('Staff invitation',[['Invitation code',r.invitation]])}),
  addProduct:()=>form('Add product','<label>Product name<input name="name" maxlength="60" required placeholder="New product"></label><label>Product identifier<input name="product" pattern="[a-z][a-z0-9-]{1,39}" required placeholder="product-name"></label><small>New products are disabled with zero budgets until integrated.</small>','Create product',async d=>{await admin('product.add',Object.fromEntries(d));finish('Product registered.');}),
  invite:()=>form('Private customer invitation','<label>Email address<input type="email" name="email" required placeholder="customer@example.com"></label><label>Product<select name="product">'+options(productFilter||'axel')+'</select></label><label>Plan<select name="plan"><option value="extra">Extra</option><option value="pro">Pro</option></select></label><label class="check-label"><input type="checkbox" name="trial" '+(!products().some(p=>p.slug===(productFilter||'axel')&&p.trials_open)?'disabled':'')+' >7-day trial</label><small>Trial enrollment remains closed until the former preview meter is reconciled. Paid-plan invitations are manual, 30-day preview access and do not charge anyone.</small>','Create invitation',async d=>{const r=await admin('invite',{email:d.get('email'),product:d.get('product'),plan:d.has('trial')?'extra':d.get('plan'),trial:d.has('trial')});secret('Invitation created',[['Account acceptance token',r.invitation],['AXEL access code',r.accessCode]])}),
  toggleAccess:()=>{const p=getProduct();if(!p)return;confirmAction(p.enabled?'Pause invited access':'Enable invited access',p.enabled?'This stops centrally invited members from using the product. The owner preview stays available.':'This enables privately invited AXEL accounts only. Public registration and billing stay closed.','Confirm change',async()=>{await admin('product.enabled',{product:p.slug,enabled:!p.enabled});finish('Access updated.')})},

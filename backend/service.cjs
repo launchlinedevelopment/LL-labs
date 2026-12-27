@@ -29,52 +29,46 @@ async function login(req,res,b){
  const raw=await db.tx(async q=>{
   const locked=first(await q('SELECT * FROM labs.accounts WHERE id=$1 FOR UPDATE',[a.id]));
   need(locked&&!locked.disabled&&locked.password_hash===a.password_hash,401,'Invalid sign-in');
-  if(locked.role!=='customer'){
-   need(locked.totp_cipher,403,'Administrator MFA enrollment required');
-   const n=sec.checkOtp(sec.open(locked.totp_cipher,process.env.LABS_MFA_KEY),b.otp,Number(locked.last_totp));
-   need(n!==null,401,'Invalid or used verification code');
-   await q('UPDATE labs.accounts SET last_totp=$2 WHERE id=$1',[a.id,n]);
-  }
   await audit(q,a.id,'login',null,null);return session(q,a.id);
  });
  cookie(res,raw);return {role:a.role};
 }
 // One-time owner enrollment is disabled unless a server-held secret and expiry are configured.
+function setupConfig(){
+ const digest=(process.env.LABS_OWNER_SETUP_HASH||'').trim().toLowerCase();
+ const mail=sec.email(process.env.LABS_OWNER_SETUP_EMAIL);
+ const expires=Number((process.env.LABS_OWNER_SETUP_UNTIL||'').trim());
+ return {mail,digest,available:!!mail&&/^[a-f0-9]{64}$/.test(digest)&&Date.now()<expires};
+}
 async function setupStatus(){
- const configured=/^[a-f0-9]{64}$/.test(process.env.LABS_OWNER_SETUP_HASH||'')&&sec.email(process.env.LABS_OWNER_SETUP_EMAIL)&&Date.now()<Number(process.env.LABS_OWNER_SETUP_UNTIL);
- if(!configured)return {available:false};
+ if(!setupConfig().available)return {available:false};
  const existing=first(await db.query("SELECT EXISTS (SELECT 1 FROM labs.accounts WHERE role='owner') AS enrolled"));
  return {available:!existing.enrolled};
 }
 async function setup(req,res,b){
  await rate('setup-ip:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),8);
  await rate('setup-owner-attempts',40);
- const mail=sec.email(b.email);
- need(mail&&mail===sec.email(process.env.LABS_OWNER_SETUP_EMAIL)&&Date.now()<Number(process.env.LABS_OWNER_SETUP_UNTIL)&&sec.safe(hashToken(b.code),process.env.LABS_OWNER_SETUP_HASH),403,'Setup is unavailable or the code is incorrect');
- need(/^[a-f0-9]{40}$/.test(b.totpHex||'')&&typeof b.otp==='string'&&/^\d{6}$/.test(b.otp),400,'Authenticator code is required');
- const secret=Buffer.from(b.totpHex,'hex'),step=sec.checkOtp(secret,b.otp);
- need(step!==null,400,'Authenticator code does not match');
+ const mail=sec.email(b.email),config=setupConfig();
+ const code=typeof b.code==='string'?b.code.trim().toLowerCase():'';
+ need(config.available,403,'Owner setup is unavailable. The setup code may have expired.');
+ need(mail&&mail===config.mail&&sec.safe(hashToken(code),config.digest),403,'Incorrect email or setup code.');
  let pw;try{pw=await sec.password(b.password)}catch{throw new Http(400,'Password must be 12–128 characters')}
- const cipher=sec.seal(secret,process.env.LABS_MFA_KEY);
  const raw=await db.tx(async q=>{
   await q("SELECT pg_advisory_xact_lock(hashtext('labs-owner-enrollment'))");
   need(!(await q("SELECT 1 FROM labs.accounts WHERE role='owner'")).rowCount,409,'Owner is already enrolled');
-  const a=first(await q("INSERT INTO labs.accounts(email,password_hash,email_verified_at,role,totp_cipher,last_totp) VALUES($1,$2,now(),'owner',$3,$4) RETURNING id",[mail,pw,cipher,step]));
+  const a=first(await q("INSERT INTO labs.accounts(email,password_hash,email_verified_at,role) VALUES($1,$2,now(),'owner') RETURNING id",[mail,pw]));
   await audit(q,a.id,'owner.enroll',null,null);return session(q,a.id);
  });
  cookie(res,raw);return {role:'owner'};
 }
 async function staffAccept(req,res,b){
  await rate('staff-enroll:'+String(req.headers['x-real-ip']||'unknown').slice(0,64),8);
- const digest=hashToken(b.code);need(digest!=='invalid'&&sec.email(b.email)&&/^[a-f0-9]{40}$/.test(b.totpHex||'')&&/^\d{6}$/.test(b.otp||''),400,'Invalid enrollment');
- const secret=Buffer.from(b.totpHex,'hex'),step=sec.checkOtp(secret,b.otp);
- need(step!==null,400,'Authenticator code does not match');
+ const digest=hashToken(typeof b.code==='string'?b.code.trim():null);need(digest!=='invalid'&&sec.email(b.email),400,'Invalid enrollment');
  let pw;try{pw=await sec.password(b.password)}catch{throw new Http(400,'Password must be 12–128 characters')}
- const cipher=sec.seal(secret,process.env.LABS_MFA_KEY);
  const raw=await db.tx(async q=>{
   const t=first(await q("SELECT t.*,a.email,a.role,a.disabled FROM labs.tokens t JOIN labs.accounts a ON a.id=t.account WHERE t.digest=$1 AND t.purpose='invite' AND t.consumed_at IS NULL AND t.expires_at>now() AND a.role IN ('admin','support') AND a.password_hash IS NULL FOR UPDATE OF t,a",[digest]));
   need(t&&!t.disabled&&t.email===sec.email(b.email),403,'Staff invitation expired or unavailable');
-  await q('UPDATE labs.accounts SET password_hash=$2,email_verified_at=now(),totp_cipher=$3,last_totp=$4 WHERE id=$1',[t.account,pw,cipher,step]);
+  await q('UPDATE labs.accounts SET password_hash=$2,email_verified_at=now() WHERE id=$1',[t.account,pw]);
   await q('UPDATE labs.tokens SET consumed_at=now() WHERE account=$1 AND consumed_at IS NULL',[t.account]);
   await audit(q,t.account,'staff.enroll',null,null);return session(q,t.account);
  });
