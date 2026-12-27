@@ -13,6 +13,8 @@ module.exports=async(req,res)=>{
   }
   s.need(req.headers.origin==='https://labs.launchlinedevelopment.com',403,'Invalid origin');
   if(b.scope==='auth'){
+   if(b.op==='setup.status')return res.json(await s.setupStatus());
+   if(b.op==='setup')return res.json(await s.setup(req,res,b));
    if(b.op==='login')return res.json(await s.login(req,res,b));
    if(b.op==='accept')return res.json(await s.accept(req,b));
    if(b.op==='logout'){

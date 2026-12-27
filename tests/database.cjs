@@ -4,6 +4,9 @@ const assert=require('node:assert/strict'),db=require('../backend/db.cjs'),s=req
 async function main(){
  if(process.env.VERCEL_ENV!=='preview'||!process.env.LABS_DATABASE_URL){console.log('Database integration skipped outside configured previews.');return;}
  const oldTx=db.tx,oldQuery=db.query,rollback=new Error('rollback successful fixture');
+ const existing=(await oldQuery('SELECT count(*) AS n FROM labs.accounts')).rows[0];
+ if(Number(existing.n)!==0){console.log('Fixture mutation test skipped because real accounts are enrolled.');return;}
+ const oldSetup=Object.fromEntries(['LABS_OWNER_SETUP_HASH','LABS_OWNER_SETUP_EMAIL','LABS_OWNER_SETUP_UNTIL'].map(key=>[key,process.env[key]]));
  try{
   await oldTx(async q=>{
    const permissions=(await q("SELECT current_database() AS db,current_user AS role,has_table_privilege(current_user,'labs.audit','UPDATE') AS audit_update,has_table_privilege(current_user,'labs.audit','DELETE') AS audit_delete")).rows[0];
@@ -11,8 +14,19 @@ async function main(){
    const p=(await q("SELECT * FROM labs.policies WHERE product='axel' FOR UPDATE")).rows[0];
    assert.deepEqual([p.pro_cents,p.extra_cents,p.display_cents,p.pro_micros,p.extra_micros,p.trial_micros,p.pool_micros,p.trial_days,p.trials_open],[1000,1500,500,1500000,3000000,250000,10000000,7,false]);
    db.tx=async fn=>fn(q);db.query=q;
-   const mail=sec.token().slice(0,20),owner=(await q("INSERT INTO labs.accounts(email,role,email_verified_at) VALUES($1,'owner',now()) RETURNING id,role",[mail+'@example.invalid'])).rows[0];
-   const req={headers:{'x-real-ip':'integration-fixture'}};
+   const mail=sec.token().slice(0,20),req={headers:{'x-real-ip':'integration-fixture'}},code=sec.token(),totpHex=sec.token().slice(0,40);
+   process.env.LABS_OWNER_SETUP_HASH=sec.hash(code);
+   process.env.LABS_OWNER_SETUP_EMAIL=mail+'@example.invalid';
+   process.env.LABS_OWNER_SETUP_UNTIL=String(Date.now()+60000);
+   const otp=sec.otp(Buffer.from(totpHex,'hex'),Math.floor(Date.now()/30000));
+   const setupInput={email:process.env.LABS_OWNER_SETUP_EMAIL,password:'owner-test-password',code,totpHex,otp};
+   const headers={};assert((await s.setupStatus()).available);
+   await assert.rejects(()=>s.setup(req,{setHeader(){}},{...setupInput,code:'a'.repeat(64)}),e=>e.status===403);
+   await s.setup(req,{setHeader:(k,v)=>headers[k]=v},setupInput);
+   const owner=await s.actor({headers:{cookie:headers['Set-Cookie'].split(';')[0]}});
+   assert.equal(owner.role,'owner');assert(!(await s.setupStatus()).available);
+   await assert.rejects(()=>s.setup(req,{setHeader(){}},setupInput),e=>e.status===409);
+   await assert.rejects(()=>s.login(req,{setHeader(){}},{email:setupInput.email,password:setupInput.password,otp}),e=>e.status===401);
    await assert.rejects(()=>s.admin(owner,{op:'invite',product:'axel',email:mail+'@gmail.com',plan:'extra',trial:true}),e=>e.status===403);
    // The changes stay inside the same transaction and are never committed.
    await q("UPDATE labs.products SET enabled=true WHERE slug='axel'");
@@ -35,10 +49,14 @@ async function main(){
    await s.service({op:'settle',...mbody,hold:hold.hold,actual:5000});
    await assert.rejects(()=>s.service({op:'settle',...mbody,hold:hold.hold,actual:0}),e=>e.status===409);
    assert.equal((await s.service({op:'summary',...mbody})).remaining,98);
+   assert.equal((await s.admin(owner,{op:'displays'})).displays.length,0);
+   assert.equal((await s.admin(owner,{op:'overview'})).products[0].slug,'axel');
+   assert.equal((await s.admin(owner,{op:'usage'})).daily.length,1);
    const d=await s.customer(customer,{op:'display.pair',...mbody,label:'Test screen',mode:'desktop'});
    assert.equal((await s.pair(req,{code:d.pairingCode})).id,d.id);
    await assert.rejects(()=>s.pair(req,{code:d.pairingCode}),e=>e.status===403);
-   await s.customer(customer,{op:'display.revoke',...mbody,id:d.id});
+   assert.equal((await s.admin(owner,{op:'displays'})).displays[0].id,d.id);
+   await s.admin(owner,{op:'display.revoke',id:d.id});
    const ticket=await s.customer(customer,{op:'ticket',...mbody,subject:'Test',body:'Integration fixture'});
    await s.admin(owner,{op:'ticket.resolve',id:ticket.id});
    await s.admin(owner,{op:'policy',product:'axel',values:{trial_micros:5000}});
@@ -50,7 +68,7 @@ async function main(){
    throw rollback;
   });
  }catch(e){if(e!==rollback)throw e;}
- finally{db.tx=oldTx;db.query=oldQuery;}
+ finally{db.tx=oldTx;db.query=oldQuery;for(const [k,v] of Object.entries(oldSetup)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
  const state=(await oldQuery("SELECT (SELECT count(*) FROM labs.accounts) AS accounts,(SELECT enabled FROM labs.products WHERE slug='axel') AS enabled,(SELECT trials_open FROM labs.policies WHERE product='axel') AS trials_open")).rows[0];
  assert.equal(Number(state.accounts),0);assert.equal(state.enabled,false);assert.equal(state.trials_open,false);
  console.log('No fixture accounts persisted. AXEL and trial enrollment remain closed.');
