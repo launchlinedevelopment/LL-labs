@@ -1,1 +1,15 @@
-{"name":"launchline-labs","private":true,"scripts":{"test":"node --test tests/backend.cjs","build":"node --test tests/backend.cjs && node tests/database.cjs && node backend/stage.cjs"},"dependencies":{"pg":"8.16.3"}}
+{
+  "name": "launchline-labs",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/backend.cjs",
+    "build": "node tests/admin-browser.cjs && node --test tests/backend.cjs && node tests/database.cjs && node backend/stage.cjs"
+  },
+  "dependencies": {
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "133.0.0",
+    "playwright-core": "1.50.1"
+  }
+}
