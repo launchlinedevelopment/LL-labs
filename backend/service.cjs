@@ -104,12 +104,40 @@ async function invite(a,b){
   return {membership:m.id,invitation:account.email_verified_at?null:invitation,accessCode:access,delivery:'Send invitation securely to the verified intended email. No email is sent by this endpoint.'};
  });
 }
+const accessKeys=['extra','computer','vision','analyze','scores','personalize','detailed','devices','weather','ai','music','live','room','studio','projector','layouts'];
+async function readAccess(id){
+ const row=first(await db.query('SELECT version,rules,screen_hash IS NOT NULL AS bound FROM labs.axel_access WHERE subject=$1',[id]));
+ return row||{version:0,rules:{},bound:false};
+}
+async function featureAdmin(a,b){
+ need(a.role==='owner',403,'Owner access required');
+ need(b.id==='preview'||uuid(b.id));
+ if(b.id!=='preview')need(first(await db.query("SELECT id FROM labs.memberships WHERE id=$1 AND product='axel'",[b.id])),404,'AXEL membership missing');
+ if(b.op==='access.get')return readAccess(b.id);
+ need(b.rules&&typeof b.rules==='object'&&!Array.isArray(b.rules)&&Object.entries(b.rules).every(([k,v])=>accessKeys.includes(k)&&['grant','deny'].includes(v)));
+ need(Number.isSafeInteger(b.version)&&b.version>=0&&typeof b.release==='boolean');
+ return db.tx(async q=>{
+  await q('SELECT pg_advisory_xact_lock(hashtext($1))',['access/'+b.id]);
+  const before=first(await q('SELECT version,rules FROM labs.axel_access WHERE subject=$1 FOR UPDATE',[b.id]));
+  need((before?.version||0)===b.version,409,'Access changed. Reopen this account before saving.');
+  await q("INSERT INTO labs.axel_access(subject,rules) VALUES($1,$2) ON CONFLICT(subject) DO UPDATE SET rules=excluded.rules,version=labs.axel_access.version+1,updated_at=now(),screen_hash=CASE WHEN $3 OR (excluded.rules->>'computer') IS DISTINCT FROM 'grant' THEN NULL ELSE labs.axel_access.screen_hash END",[b.id,JSON.stringify(b.rules),b.release]);
+  await audit(q,a.id,'access.set','axel',b.id,{before:before?.rules||{},after:b.rules,release:b.release});
+  return {ok:true};
+ });
+}
 async function service(b){
+ if(b.op==='preview.access')return {rules:(await readAccess('preview')).rules};
+ if(b.op==='computer.claim'){
+  need((uuid(b.membership)||b.membership==='preview')&&typeof b.hash==='string'&&/^[a-f0-9]{64}$/.test(b.hash));
+  const r=await db.query(`UPDATE labs.axel_access x SET screen_hash=$2,version=version+CASE WHEN screen_hash IS NULL THEN 1 ELSE 0 END WHERE subject=$1 AND rules->>'computer'='grant' AND (screen_hash IS NULL OR screen_hash=$2)
+   AND ($1='preview' OR EXISTS(SELECT 1 FROM labs.memberships m JOIN labs.accounts a ON a.id=m.account JOIN labs.products p ON p.slug=m.product WHERE m.id::text=x.subject AND p.slug='axel' AND p.enabled AND NOT m.revoked AND NOT a.disabled AND a.email_verified_at IS NOT NULL AND now()>=m.starts_at AND now()<m.ends_at))`,[b.membership,b.hash]);
+  return {allowed:!!r.rowCount};
+ }
  // Access only by AXEL server credential. Never return a roster or customer emails.
  if(b.op==='resolve'){
   need((b.digest&&/^[a-f0-9]{64}$/.test(b.digest))||(b.tag&&/^[a-f0-9]{64}$/.test(b.tag)));
   const r=first(await db.query(`SELECT m.id::text,m.access_hash,m.plan,m.trial,extract(epoch from m.starts_at)*1000 AS start,extract(epoch from m.ends_at)*1000 AS "end" FROM labs.memberships m JOIN labs.accounts a ON a.id=m.account JOIN labs.products p ON p.slug=m.product WHERE m.product='axel' AND p.enabled AND a.email_verified_at IS NOT NULL AND NOT a.disabled AND NOT m.revoked AND now()>=m.starts_at AND now()<m.ends_at AND (m.access_hash=$1 OR encode(sha256(convert_to(m.id::text,'UTF8')),'hex')=$2)`,[b.digest||'',b.tag||'']));
-  return {member:r?{id:r.id,codeHash:r.access_hash,plan:r.plan,trial:r.trial,start:Math.floor(Number(r.start)),end:Math.floor(Number(r.end)),central:true}:null};
+  return {member:r?{rules:(await readAccess(r.id)).rules,id:r.id,codeHash:r.access_hash,plan:r.plan,trial:r.trial,start:Math.floor(Number(r.start)),end:Math.floor(Number(r.end)),central:true}:null};
  }
  need(uuid(b.membership));
  return db.tx(async q=>{
@@ -134,6 +162,7 @@ async function service(b){
 async function admin(a,b){
  need(['owner','admin','support'].includes(a.role),403,'Staff access required');
  const manager=['owner','admin'].includes(a.role);
+ if(['access.get','access.set'].includes(b.op))return featureAdmin(a,b);
  if(b.op==='overview'){
   need(manager,403,'Administrator access required');
   const products=(await db.query(`SELECT p.*,pol.pro_cents,pol.extra_cents,pol.display_cents,pol.pro_micros,pol.extra_micros,pol.trial_micros,pol.pool_micros,pol.trial_days,pol.trials_open,pol.ai_enabled,
@@ -189,7 +218,7 @@ async function admin(a,b){
   need(b.product==='axel'||!b.enabled,400,'Integrate the product before enabling access');
   return db.tx(async q=>{const r=await q('UPDATE labs.products SET enabled=$2 WHERE slug=$1',[b.product,b.enabled]);need(r.rowCount===1,404,'Unknown product');await audit(q,a.id,b.op,b.product,null,{enabled:b.enabled});return {ok:true};});
  }
- if(b.op==='customers')return {customers:(await db.query('SELECT a.id,a.email,a.disabled,a.email_verified_at,a.created_at,m.id AS membership,m.product,m.plan,m.trial,m.ends_at,m.revoked FROM labs.accounts a LEFT JOIN labs.memberships m ON m.account=a.id WHERE a.role=\'customer\' ORDER BY a.created_at DESC LIMIT 100')).rows};
+ if(b.op==='customers')return {customers:(await db.query('SELECT a.id,a.email,a.disabled,a.email_verified_at,a.created_at,m.id AS membership,m.product,m.plan,m.trial,m.ends_at,m.revoked FROM labs.accounts a LEFT JOIN labs.memberships m ON m.account=a.id WHERE a.role=\'customer\' ORDER BY a.created_at DESC')).rows};
  if(b.op==='audit')return {events:(await db.query('SELECT * FROM labs.audit ORDER BY id DESC LIMIT 100')).rows};
  if(b.op==='billing')return {mode:'test',subscriptions:(await db.query('SELECT * FROM labs.billing_test ORDER BY updated_at DESC LIMIT 100')).rows};
  if(b.op==='policy'){
