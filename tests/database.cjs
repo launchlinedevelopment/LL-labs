@@ -5,6 +5,26 @@ async function main(){
  if(process.env.VERCEL_ENV!=='preview'||!process.env.LABS_DATABASE_URL){console.log('Database integration skipped outside configured previews.');return;}
  const oldTx=db.tx,oldQuery=db.query,rollback=new Error('rollback successful fixture');
  const existing=(await oldQuery('SELECT count(*) AS n FROM labs.accounts')).rows[0];
+ const fixture=sec.token(),digest=sec.hash(fixture);
+ try{
+  await oldTx(async q=>{
+   db.tx=async fn=>fn(q);db.query=q;
+   const actor={role:'owner',id:null},id='preview',op='access.set';
+   const before=await s.admin(actor,{op:'access.get',id});
+   const body={op,id,rules:{computer:'grant',vision:'deny'},release:true,version:before.version};
+   await assert.rejects(()=>s.admin({role:'admin'},body),e=>e.status===403);
+   await assert.rejects(()=>s.admin(actor,{...body,rules:{bad:'grant'}}),e=>e.status===400);
+   await s.admin(actor,body);
+   await assert.rejects(()=>s.admin(actor,body),e=>e.status===409);
+   assert.equal((await s.service({op:'preview.access'})).rules.vision,'deny');
+   const claim=hash=>s.service({op:'computer.claim',membership:id,hash});
+   assert((await claim(digest)).allowed);assert((await claim(digest)).allowed);assert(!(await claim(sec.hash('other'))).allowed);
+   await s.admin(actor,{...body,rules:{computer:'deny'},version:(await s.admin(actor,{op:'access.get',id})).version});
+   assert(!(await claim(digest)).allowed);
+   throw rollback;
+  });
+ }catch(e){if(e!==rollback)throw e}finally{db.query=oldQuery;db.tx=oldTx}
+ console.log('Access overrides, role denial, stale edits, display binding and removal verified in rolled-back transaction.');
  if(Number(existing.n)!==0){console.log('Fixture mutation test skipped because real accounts are enrolled.');return;}
  const oldSetup=Object.fromEntries(['LABS_OWNER_SETUP_HASH','LABS_OWNER_SETUP_EMAIL','LABS_OWNER_SETUP_UNTIL'].map(key=>[key,process.env[key]]));
  try{
