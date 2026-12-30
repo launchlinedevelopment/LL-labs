@@ -60,7 +60,7 @@ function pill(t,kind=''){return '<span class="pill '+kind+'"><i class="dot"></i>
 function pageHead(title,sub,actions=''){return '<div class="page-head"><div><h1>'+esc(title)+'</h1><p>'+esc(sub)+'</p></div><div class="actions">'+actions+'</div></div>'}
 function panel(title,sub,body,action=''){return '<section class="panel"><div class="panel-head"><div><h2>'+esc(title)+'</h2>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div>'+action+'</div>'+body+'</section>'}
 function empty(title,sub,key='products'){return '<div class="empty"><span class="empty-icon">'+icon(key)+'</span><h3>'+esc(title)+'</h3><p>'+esc(sub)+'</p></div>'}
-function metric(title,value,sub,key,accent=false){return '<section class="metric'+(accent?' accent':'')+'"><div class="metric-label">'+esc(title)+icon(key)+'</div><div class="metric-value">'+esc(value)+'</div><small>'+esc(sub)+'</small></section>'}
+function metric(title,value,sub,key,accent=false){return (current==='overview'?'<button data-go="'+key+'"':'<section')+' class="metric'+(accent?' accent':'')+'"><div class="metric-label">'+esc(title)+icon(key)+'</div><div class="metric-value">'+esc(value)+'</div><small>'+esc(sub)+'</small>'+(current==='overview'?'</button>':'</section>')}
 function table(headers,rows,emptyMsg,emptySub,key){if(!rows.length)return empty(emptyMsg,emptySub,key);return '<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(col=>'<td>'+col+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'}
 function status(title,sub,state,kind){return '<div class="status-row"><div><strong>'+esc(title)+'</strong><small>'+esc(sub)+'</small></div>'+pill(state,kind)+'</div>'}
 function filtered(list){return productFilter?list.filter(x=>x.product===productFilter):list}
@@ -80,7 +80,7 @@ async function loadView(){
  const v=++version;$('#refresh').disabled=true;content.innerHTML='<div class="empty"><div class="spinner"></div><p>Loading workspace…</p></div>';
  try{
   if(manager())overview=await admin('overview');
-  const keys={overview:['usage'],products:[],product:['usage'],customers:['customers'],billing:['billing'],usage:['usage'],displays:['displays'],tickets:['tickets'],audit:['audit'],team:['team'],settings:[]}[current]||[];
+  const keys={overview:['usage','tickets'],products:[],product:['usage'],customers:['customers'],billing:['billing'],usage:['usage'],displays:['displays'],tickets:['tickets'],audit:['audit'],team:['team'],settings:[]}[current]||[];
   const data=await Promise.all(keys.map(async key=>[key,await admin(key)]));
   if(v!==version)return;
   for(const [key,val] of data)cache[key]=val;
@@ -100,11 +100,11 @@ function productTable(){
 function dashboards(){
  const rows=products(),sum=k=>rows.reduce((s,p)=>s+Number(p[k]||0),0);
  return pageHead('Overview','Manage and monitor your Launchline Labs products.',manager()?button('Invite customer','invite','primary'):'')+
- '<div class="metric-grid">'+metric('Verified recurring revenue','—','Live billing not connected','billing',true)+metric('Active memberships',count(sum('active_memberships')),'Central accounts only','customers')+metric('AI budget consumed',money(sum('ai_micros'),1000000),'This month · metered usage','usage')+metric('Paired displays',count(sum('displays')),'All registered products','displays')+'</div>'+
+ '<div class="workbar"><strong>Quick actions</strong><button class="secondary" data-go="customers">Find a customer</button>'+(owner()?button('Owner access','access:preview')+button('AI limits','editBudget'):'')+'<button class="secondary" data-go="audit">Audit log</button></div><div class="metric-grid">'+metric('Open tickets',count((cache.tickets?.tickets||[]).filter(t=>t.status==='open').length),'Support inbox','tickets',true)+metric('Active memberships',count(sum('active_memberships')),'Central accounts only','customers')+metric('AI budget consumed',money(sum('ai_micros'),1000000),'This month · metered usage','usage')+metric('Paired displays',count(sum('displays')),'All registered products','displays')+'</div>'+
  '<div class="grid-two">'+panel('AI usage','Centralized account activity',chart(cache.usage?.daily||[]),button('View usage','usage'))+
- panel('Platform status','Current integration state','<div class="panel-body">'+status('Labs backend','Connected to restricted database','Ready','good')+status('AXEL','Existing private preview','Online','good')+status('Stripe','Sandbox billing only',overview.stripeConfigured?'Configured':'Not connected',overview.stripeConfigured?'good':'warn')+status('Email delivery','Invitations sent manually','Pending','warn')+'</div>')+'</div>'+
+ panel('Platform status','Current integration state','<div class="panel-body">'+status('Labs backend','Connected to restricted database','Ready','good')+status('AXEL','Invited account access',rows.find(x=>x.slug==='axel')?.enabled?'Enabled':'Paused',rows.find(x=>x.slug==='axel')?.enabled?'good':'warn')+status('Stripe','Sandbox billing only',overview.stripeConfigured?'Configured':'Not connected',overview.stripeConfigured?'good':'warn')+status('Email delivery','Invitations sent manually','Pending','warn')+'</div>')+'</div>'+
  panel('Products','All products in your workspace',productTable(),owner()?button('Add product','addProduct'):'')+
- '<div class="callout"><strong>Launch controls</strong> — Public registration and live billing are closed. Legacy owner-preview usage is excluded from these figures.</div>';
+ '<div class="callout"><strong>Launch controls</strong> — Live billing not connected. Public registration is closed. Legacy owner-preview usage is excluded from these figures.</div>';
 }
 function product(){
  const p=getProduct();if(!p)return pageHead('Product unavailable','Select a product from the sidebar.');
@@ -117,10 +117,19 @@ function product(){
 function searchField(){return '<input class="search" id="tableSearch" type="search" placeholder="Search records…" aria-label="Search records">'}
 function customers(){
  const rows=filtered(cache.customers?.customers||[]);
- return pageHead('Customers',productFilter?'Product membership records':'Manage account access and private invitations.',button('Invite customer','invite','primary'))+
- (owner()&&(!productFilter||productFilter==='axel')?'<div class="callout"><div class="actions"><strong>AXEL · Owner preview</strong>'+button('Manage access','access:preview')+'</div></div>':'')+
- panel('Customer directory',count(rows.length)+' records',table(['Customer','Product','Plan','Status','Access ends','Actions'],rows.map(r=>['<strong>'+esc(r.email)+'</strong><small>'+esc(r.email_verified_at?'Email verified':'Awaiting invitation')+'</small>',esc(r.product||'—'),esc(r.plan?(r.trial?'Extra trial':r.plan.toUpperCase()):'—'),r.revoked||r.disabled?pill('Revoked','bad'):r.ends_at&&new Date(r.ends_at)<=new Date()?pill('Expired','warn'):r.email_verified_at?pill('Verified','good'):pill('Pending','warn'),date(r.ends_at),'<div class="actions">'+(owner()&&r.product==='axel'&&r.membership?button('Manage access','access:'+r.membership,'primary'):'')+(r.membership&&!r.revoked?button('Revoke','revoke:'+r.membership,'danger'):'')+(r.email_verified_at&&!r.disabled?button('Reset','reset:'+r.id):'')+(overview.stripeConfigured&&r.membership?button('Test checkout','checkout:'+r.membership):'')+'</div>']),'No customers yet','Create a private invitation when you are ready to test customer access.','customers'),searchField())+
- '<div class="callout">Invitations are prepared here and delivered manually. Public registration remains unavailable.</div>';
+ const statusOf=r=>r.disabled?'Disabled':r.revoked?'Revoked':!r.membership?'Unassigned':new Date(r.ends_at)<=new Date()?'Expired':!r.email_verified_at?'Pending':!products().find(p=>p.slug===r.product)?.enabled?'Paused':'Active';
+ const cards=rows.map(r=>{
+  const state=statusOf(r);
+  return '<article class="member" data-state="'+state+'"><div><strong>'+esc(r.email)+'</strong><small>'+esc(r.product?.toUpperCase()||'No product')+' · '+esc(r.trial?'Extra trial':r.plan?.toUpperCase()||'No plan')+' · '+(r.ends_at?'Ends '+date(r.ends_at):'No end date')+'</small></div>'+pill(state,state==='Active'?'good':state==='Disabled'||state==='Revoked'?'bad':'warn')+
+  '<div class="actions">'+(owner()&&r.product==='axel'&&r.membership?button('Manage access','access:'+r.membership,'primary'):'')+
+  (r.email_verified_at&&!r.disabled?button('Reset password','reset:'+r.id):'')+(overview.stripeConfigured&&r.membership?button('Test checkout','checkout:'+r.membership):'')+(r.membership&&!r.revoked?button('Revoke','revoke:'+r.membership,'danger'):'')+'</div></article>'
+ }).join('');
+ return pageHead('Customers','Private accounts and product access',button('Invite customer','invite','primary'))+
+ (owner()&&(!productFilter||productFilter==='axel')?'<div class="workbar"><strong>AXEL · Owner preview</strong>'+button('Manage access','access:preview')+'</div>':'')+
+ panel('Directory',count(rows.length)+' records','<div id="directory">'+cards+'</div><p id="noResults" class="panel-body" hidden>No matching accounts. Try another name or status.</p>'+
+ (!rows.length?empty('No customers yet','Create a private invitation to get started.','customers'):''),
+ '<div class="filters">'+searchField()+'<select id="memberFilter" aria-label="Filter by status"><option value="">All statuses</option>'+[...new Set(rows.map(statusOf))].map(x=>'<option>'+x+'</option>').join('')+'</select></div>')+
+ '<p class="callout">Share invitation codes manually. Public sign-up is closed.</p>';
 }
 function billing(){
  const rows=cache.billing?.subscriptions||[];
@@ -164,7 +173,7 @@ function settings(){
  panel('Integrations','Current platform configuration','<div class="panel-body">'+status('Database','Dedicated Labs data and audit schema','Connected','good')+status('Stripe billing','Sandbox only',overview.stripeConfigured?'Configured':'Not connected',overview.stripeConfigured?'good':'warn')+status('Email delivery','Manual invitation delivery','Pending','warn')+status('Legacy usage migration','Separate private preview ledger','Pending','warn')+'</div>')+
  '<div class="callout">Administrator enrollment and session protection are enforced by the server. Staff invitations require a one-time code and password. Live billing, email automation and display payment entitlements remain pending.</div>';
 }
-function render(){const pages={overview:dashboards,products:()=>pageHead('Products','Manage the Labs product catalog.',owner()?button('Add product','addProduct','primary'):'')+panel('Product directory','Connected and planned products',productTable()),product,customers,billing,usage,displays,tickets,audit,team,settings};content.innerHTML=(pages[current]||dashboards)();const search=$('#tableSearch');if(search)search.oninput=()=>{const q=search.value.toLowerCase();for(const row of content.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(q)}}
+function render(){const pages={overview:dashboards,products:()=>pageHead('Products','Manage the Labs product catalog.',owner()?button('Add product','addProduct','primary'):'')+panel('Product directory','Connected and planned products',productTable()),product,customers,billing,usage,displays,tickets,audit,team,settings};content.innerHTML=(pages[current]||dashboards)();const search=$('#tableSearch');if(current==='customers'){const filter=$('#memberFilter');search.oninput=filter.onchange=()=>{const cards=[...content.querySelectorAll('.member')];for(const c of cards)c.hidden=!!((filter.value&&filter.value!==c.dataset.state)||!c.textContent.toLowerCase().includes(search.value.trim().toLowerCase()));$('#noResults').hidden=!cards.length||cards.some(c=>!c.hidden)};return}if(search)search.oninput=()=>{const q=search.value.toLowerCase();for(const row of content.querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(q)}}
 function modal(title,body){$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body;$('#modalError').textContent='';if(!dialog.open)dialog.showModal()}
 function closeModal(){if(modalWork)return;dialog.close()}
 $('#closeModal').onclick=closeModal;dialog.oncancel=e=>{if(modalWork)e.preventDefault()};dialog.onclose=()=>{$('#modalBody').replaceChildren();$('#modalError').textContent=''};
@@ -182,24 +191,30 @@ const actions={
  editBudget:()=>{const p=getProduct()||products().find(x=>x.slug==='axel');if(!p)return;const fields=[['pro_micros','Pro monthly allowance',1.5],['extra_micros','Extra monthly allowance',3],['trial_micros','Trial allowance',.25],['pool_micros','Monthly trial pool',10]];form('AI budgets · '+p.name,'<div class="form-grid">'+fields.map(([k,n,max])=>'<label>'+n+' ($)<input type="number" min="0" max="'+max+'" step="0.01" name="'+k+'" value="'+(p[k]/1000000).toFixed(2)+'" required></label>').join('')+'<label>Trial length (days)<input type="number" min="1" max="7" name="trial_days" value="'+p.trial_days+'" required></label><label class="check-label"><input type="checkbox" name="ai_enabled" '+(p.ai_enabled?'checked':'')+'> Enable metered AI</label></div><small>Limits may be lowered within the original approved maximums. These affect central accounts only.</small>','Save limits',async d=>{const values=Object.fromEntries(fields.map(([k])=>[k,Math.round(Number(d.get(k))*1000000)]));values.trial_days=Number(d.get('trial_days'));values.ai_enabled=d.has('ai_enabled');await admin('policy',{product:p.slug,values});finish('Budgets updated.')})}
 };
 async function editAccess(id){
- const row=cache.customers?.customers.find(r=>r.membership===id);
+ const row=cache.customers?.customers?.find(r=>r.membership===id);
  const name=id==='preview'?'Owner preview':row?.email;
  if(!name||!owner())return;
  try{
-  const data=await admin('access.get',{id});
+  const seq=version,data=await admin('access.get',{id});if(seq!==version||!owner())return;
   const groups=[['Plan and display',[['extra','Extra bundle'],['computer','Computer Mode · one screen']]],['Assistant',[['ai','Cloud AI'],['detailed','Detailed responses'],['vision','Vision'],['analyze','File analysis'],['live','Live voice'],['personalize','Name and color']]],['Home and widgets',[['devices','Device controls'],['room','Room designer'],['weather','Weather'],['scores','Sports scores'],['music','Spotify'],['layouts','Saved layouts'],['studio','Studio'],['projector','Projector']]]];
   const fields=groups.map(([title,items])=>'<fieldset style="min-width:0;border:0;margin:0;padding:0"><legend style="color:var(--mint);padding:12px 0">'+title+'</legend>'+items.map(([key,label])=>'<label style="display:grid;grid-template-columns:1fr minmax(104px,40%);align-items:center;gap:8px;padding:6px 0">'+label+'<select name="'+key+'">'+[['','Default'],['grant','Comp'],['deny','Block']].map(([v,t])=>'<option value="'+v+'" '+((data.rules[key]||'')===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>').join('')+'</fieldset>').join('');
-  form('Manage access','<strong>'+esc(name)+'</strong><small>AXEL · '+(row?esc(row.plan.toUpperCase())+' · '+(row.revoked?'Revoked':date(row.ends_at)):'Owner preview')+'</small><p>Comp grants a feature at no charge. Block removes it. Individual choices override the Extra bundle. Default restores plan behavior.</p>'+fields+(data.bound?'<label class="check-label"><input type="checkbox" name="release">Release linked computer</label>':'')+'<small>Computer Mode links to the first browser that opens it. Billing, membership dates and AI budgets stay unchanged. Blocking cloud AI also stops Vision and file analysis.</small><button type="button" class="secondary" id="accessDefaults">Restore defaults</button>','Save access',async d=>{
+  form('Manage access','<strong>'+esc(name)+'</strong><small>AXEL · '+(row?esc(row.plan.toUpperCase())+' · '+(row.revoked?'Revoked':date(row.ends_at)):'Owner preview')+'</small><p>Comp grants a feature at no charge. Block removes it. Individual choices override the Extra bundle. Default restores plan behavior.</p><div id="accessSummary" role="status"></div><div class="rules">'+fields+'</div>'+(data.bound?'<label class="check-label"><input type="checkbox" name="release">Release linked computer</label>':'')+'<small>Computer Mode links to the first browser that opens it. Billing, membership dates and AI budgets stay unchanged. Blocking cloud AI also stops Vision and file analysis.</small><button type="button" class="secondary" id="accessDefaults">Restore defaults</button>','Save access',async d=>{
    const rules=Object.fromEntries([...d].filter(([k,v])=>k!=='release'&&v));
    await admin('access.set',{id,version:data.version,rules,release:d.has('release')});finish('Access saved. Reopen AXEL to refresh menus.');
   });
-  $('#accessDefaults').onclick=()=>{for(const el of $('#actionForm').querySelectorAll('select'))el.value=''};
+  const selects=[...$('#actionForm').querySelectorAll('select')];
+  const update=()=>{
+   for(const el of selects)el.dataset.rule=el.value;
+   $('#accessSummary').textContent=selects.filter(el=>el.value==='grant').length+' comped · '+selects.filter(el=>el.value==='deny').length+' blocked · '+(data.bound?'Computer linked':'No linked computer');
+  };
+  $('#actionForm').onchange=update;update();
+  $('#accessDefaults').onclick=()=>{for(const el of selects)el.value='';update()};
  }catch(e){toast(e.message,true)}
 }
 content.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.productLink)return pick('product',b.dataset.productLink);if(b.dataset.go)return pick(b.dataset.go,productFilter);const [op,id]=(b.dataset.action||'').split(':');if(actions[op])return actions[op]();
  if(op==='access')return editAccess(id);
  if(op==='disableStaff')confirmAction('Disable staff access','This immediately invalidates the staff account and its sessions.','Disable staff',async()=>{await admin('staff.disable',{id});finish('Staff access disabled.')});
- if(op==='revoke')confirmAction('Revoke access','This ends the membership’s product access immediately.','Revoke membership',async()=>{await admin('revoke',{id});finish('Access revoked.')});
+ if(op==='revoke')confirmAction('Revoke access',esc(cache.customers.customers.find(r=>r.membership===id)?.email||'')+' · This ends the membership’s product access immediately.','Revoke membership',async()=>{await admin('revoke',{id});finish('Access revoked.')});
  if(op==='revokeDisplay')confirmAction('Revoke display','This invalidates the pairing and device credential.','Revoke display',async()=>{await admin('display.revoke',{id});finish('Display revoked.')});
  if(op==='resolve')confirmAction('Resolve ticket','Mark this support ticket resolved.','Resolve',async()=>{await admin('ticket.resolve',{id});finish('Ticket resolved.')});
  if(op==='reset')confirmAction('Issue password reset','This creates a one-time reset code, valid for 30 minutes. Send it securely to the account owner.','Issue reset code',async()=>{const r=await admin('reset',{id});secret('Password reset',[['Reset token',r.resetToken]])});
