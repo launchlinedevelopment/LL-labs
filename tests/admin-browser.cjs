@@ -8,7 +8,7 @@ const path=require('node:path');
  const browser=await chromium.launch({executablePath:await driver.executablePath(),args:driver.args,headless:true});
  try{
   const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'});
-  let session=false,issues=[],calls=[];
+  page.setDefaultTimeout(4000);let session=false,issues=[],calls=[];
   const product={slug:'axel',name:'AXEL',enabled:false,pro_cents:1000,extra_cents:1500,display_cents:500,pro_micros:1500000,extra_micros:3000000,trial_micros:250000,pool_micros:10000000,trial_days:7,trials_open:false,ai_enabled:true,active_memberships:'0',active_trials:'0',ai_micros:'0',displays:'0'};
   page.on('pageerror',e=>issues.push(e.message));
   await page.route('**/*',async route=>{
@@ -25,14 +25,13 @@ const path=require('node:path');
    if(b.op==='logout'){session=false;return route.fulfill({json:{ok:true}})}
    if(b.op==='overview')return route.fulfill({json:{products:[product],stripeConfigured:false,verifiedRevenue:null}});
    if(b.op==='usage')return route.fulfill({json:{daily:[],current:[]}});
-   if(b.op==='customers')return route.fulfill({json:{customers:[{id:'demo',membership:'sample',product:'axel',email:'demo@example.invalid',plan:'pro'}]}});
-   if(b.op==='access.get')return route.fulfill({json:{version:0,rules:{},bound:false}});
+   if(b.op==='customers')return route.fulfill({json:{customers:[{id:'a',membership:'m',email:'person@example.invalid',product:'axel',plan:'pro',ends_at:'2030-02-01',email_verified_at:'2026-01-01'}]}});
    if(b.op==='billing')return route.fulfill({json:{subscriptions:[]}});
    if(b.op==='displays')return route.fulfill({json:{displays:[]}});
    if(b.op==='tickets')return route.fulfill({json:{tickets:[]}});
    if(b.op==='team')return route.fulfill({json:{team:[{id:'owner',email:'fixture@example.invalid',role:'owner',email_verified_at:new Date().toISOString()}]}});
    if(b.op==='audit')return route.fulfill({json:{events:[]}});
-   if(b.op==='policy'){Object.assign(product,b.values);return route.fulfill({json:{ok:true}})}
+   if(b.op==='access.get')return route.fulfill({json:{rules:{vision:'deny'},bound:true,version:3}});if(b.op==='policy'){Object.assign(product,b.values);return route.fulfill({json:{ok:true}})}
    if(b.op==='invite')return route.fulfill({json:{invitation:'fixture-token',accessCode:'fixture-access'}});
    return route.fulfill({json:{ok:true}});
   });
@@ -57,11 +56,15 @@ const path=require('node:path');
   for(const pageName of ['products','customers','billing','usage','displays','tickets','audit','team','settings']){
    await page.click('[data-page='+pageName+']');await page.waitForSelector('main h1');await layout(pageName,1440,900);await layout(pageName,390,844);await page.setViewportSize({width:1440,height:900});
   }
-  await page.click('[data-page=customers]');await page.click('[data-action="access:sample"]',{timeout:5000});
-  await page.selectOption('select[name=computer]','grant');await page.selectOption('select[name=vision]','deny');await layout('access',360,800);
-  await page.click('#actionForm button[type=submit]');await page.waitForSelector('dialog:not([open])',{state:'attached',timeout:5000});
-  assert(calls.some(b=>b.op==='access.set'&&b.rules.computer==='grant'&&b.rules.vision==='deny'&&b.id==='sample'));
-  console.log('Comp and block editor passed');await page.setViewportSize({width:1440,height:900});
+  await page.click('[data-page=customers]');
+  await page.fill('#tableSearch','missing');await page.waitForSelector('#noResults');
+  await page.fill('#tableSearch','person');await page.selectOption('#memberFilter','Paused');
+  await page.click('[data-action="access:m"]');await page.selectOption('[name=computer]','grant');
+  await layout('access',390,844);
+  assert((await page.textContent('#accessSummary')).includes('1 comped · 1 blocked'));
+  await page.click('#actionForm [type=submit]');await page.waitForSelector('dialog:not([open])',{state:'attached'});
+  assert(calls.some(b=>b.op==='access.set'&&b.version===3&&b.id==='m'&&b.rules.computer==='grant'&&b.rules.vision==='deny'));
+  await page.setViewportSize({width:1440,height:900});
   await page.click('[data-product=axel]');await page.waitForSelector('main h1');
   assert((await page.textContent('main')).includes('$15.00/mo'));
   await page.click('[data-action=editBudget]');await page.fill('input[name=extra_micros]','2.50');await page.click('#actionForm button[type=submit]');await page.waitForSelector('dialog:not([open])',{state:'attached'});await page.waitForSelector('main h1');
@@ -74,4 +77,4 @@ const path=require('node:path');
   assert.deepEqual(issues,[]);
   console.log('Admin Center browser QA passed: owner enrollment, overview, every section, responsive 320–1440px, budget save, invite copy handling, logout and no JavaScript errors.');
  }finally{await browser.close()}
-})().catch(e=>{console.error(e.message);process.exitCode=1});
+})().catch(e=>{console.error(e.stack);process.exitCode=1});
