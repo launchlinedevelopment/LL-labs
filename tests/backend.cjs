@@ -27,3 +27,26 @@ test('closed registration, cross-origin, no admin or internal access without cre
   assert.equal((await request({}, {},'GET')).status,405);
  }finally{db.query=old}
 });
+test('shared budget denies over-cap reservations, serializes reservation and settles once',async()=>{
+ const service=require('../backend/service.cjs'),old=db.tx;
+ const id='00000000-0000-4000-8000-000000000001';
+ let spent=24999000,hold=false,settled=false;
+ let calls=[];
+ db.tx=async fn=>fn(async (sql,args=[])=>{
+  calls.push(sql);
+  if(sql.includes('pg_advisory_xact_lock'))return {rows:[]};
+  if(sql.includes('SELECT global_micros'))return {rows:[{global_micros:25000000,ai_enabled:true}]};
+  if(sql.includes('AS spent'))return {rows:[{spent}]};
+  if(sql.includes('INSERT INTO labs.global_usage_holds')){hold=true;spent+=args[0];return {rows:[{id}]}};
+  if(sql.includes('UPDATE labs.global_usage_holds')){if(settled)return {rowCount:0};settled=true;return {rowCount:1}};
+  throw Error('Unexpected query '+sql);
+ });
+ try{
+  await assert.rejects(()=>service.service({op:'global.reserve',cost:1001}),e=>e.status===429);
+  assert.equal(hold,false);assert.match(calls[0],/pg_advisory_xact_lock/);
+  assert.equal((await service.service({op:'global.reserve',cost:1000})).hold,id);
+  await assert.rejects(()=>service.service({op:'global.reserve',cost:1}),e=>e.status===429);
+  await service.service({op:'global.settle',hold:id,actual:500});
+  await assert.rejects(()=>service.service({op:'global.settle',hold:id,actual:0}),e=>e.status===409);
+ }finally{db.tx=old}
+});

@@ -8,7 +8,8 @@ const slug=x=>typeof x==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(x);
 const str=(x,n)=>typeof x==='string'&&x.trim().length>0&&x.length<=n;
 const hashToken=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)?sec.hash(x):'invalid';
 async function rate(key,max,seconds=900){
- const r=first(await db.query(`INSERT INTO labs.rate_limits(bucket,count,expires_at) VALUES($1,1,now()+$2*interval '1 second') ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN labs.rate_limits.expires_at<=now() THEN 1 ELSE labs.rate_limits.count+1 END, expires_at=CASE WHEN labs.rate_limits.expires_at<=now() THEN excluded.expires_at ELSE labs.rate_limits.expires_at END RETURNING count`,[sec.hash(key),seconds]));
+ const r=first(await db.query(`INSERT INTO labs.rate_limits(bucket,count,expires_at) VALUES($1,1,now()+$2*interval '1 second') ON CONFLICT(bucket) DO UPDATE SET count=CASE WHEN labs.rate_limits.expires_at<=now() THEN 1 ELSE LEAST(labs.rate_limits.count+1,1000000) END, expires_at=CASE WHEN labs.rate_limits.expires_at<=now() THEN excluded.expires_at ELSE labs.rate_limits.expires_at END RETURNING count`,[sec.hash(key),seconds]));
+ if(Math.random()<.01)await db.query("DELETE FROM labs.rate_limits WHERE expires_at<now()-interval '1 day'");
  need(r.count<=max,429,'Too many attempts. Try later.');
 }
 const audit=(q,actor,action,product,target,detail={})=>q('INSERT INTO labs.audit(actor,action,product,target,detail) VALUES($1,$2,$3,$4,$5)',[actor,action,product,target,JSON.stringify(detail)]);
@@ -125,7 +126,39 @@ async function featureAdmin(a,b){
   return {ok:true};
  });
 }
+// One UTC-month cap for every AXEL request, including local previews. The
+// same transaction lock serializes reservations and policy changes.
+async function globalBudget(q,cost){
+ const policy=first(await q("SELECT global_micros,ai_enabled FROM labs.policies WHERE product='axel'"));
+ need(policy?.ai_enabled,429,'AI is paused');
+ const spent=Number(first(await q(`SELECT
+ (SELECT COALESCE(sum(COALESCE(actual,reserved)),0) FROM labs.global_usage_holds WHERE month=date_trunc('month',now() AT TIME ZONE 'UTC')::date)
+ +(SELECT COALESCE(sum(COALESCE(h.actual,h.reserved)),0) FROM labs.usage_holds h JOIN labs.memberships m ON m.id=h.membership WHERE m.product='axel' AND h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date AND NOT EXISTS(SELECT 1 FROM labs.global_usage_holds g WHERE g.id=h.id)) AS spent`)).spent);
+ need(Number.isSafeInteger(cost)&&cost>0&&cost<=3000000,400,'Invalid reservation');
+ need(spent+cost<=Number(policy.global_micros),429,'Monthly AI spending cap reached');
+}
+const validActual=b=>uuid(b.hold)&&Number.isSafeInteger(b.actual)&&b.actual>=0&&b.actual<=100000000;
 async function service(b){
+ if(b.op==='rate'){
+  const limits={entry:[180,60],open:[10,900],resume:[20,900],ai:[30,60],vision:[35,600],analyze:[12,600],devices:[90,60],weather:[30,60],scores:[30,60],alerts:[30,60],schedule:[24,60],computer:[30,60],usage:[60,60],other:[30,60]};
+  const rule=Object.hasOwn(limits,b.action)&&limits[b.action];need(rule&&typeof b.key==='string'&&/^[a-f0-9]{64}$/.test(b.key));
+  await rate('axel:'+b.action+':'+b.key,...rule);
+  await rate('axel-global:'+b.action,b.action==='ai'?300:1000,60);
+  return {ok:true};
+ }
+ if(b.op==='global.reserve'||b.op==='global.settle'){
+  return db.tx(async q=>{
+   await q("SELECT pg_advisory_xact_lock(hashtext('labs-budget-axel'))");
+   if(b.op==='global.settle'){
+    need(validActual(b));const r=await q("UPDATE labs.global_usage_holds SET actual=$2 WHERE id=$1 AND actual IS NULL AND NOT EXISTS(SELECT 1 FROM labs.usage_holds h WHERE h.id=$1)",[b.hold,b.actual]);
+    need(r.rowCount===1,409,'Unknown or settled reservation');return {ok:true};
+   }
+   await globalBudget(q,b.cost);
+   const hold=first(await q("INSERT INTO labs.global_usage_holds(month,reserved) VALUES(date_trunc('month',now() AT TIME ZONE 'UTC')::date,$1) RETURNING id",[b.cost]));
+   return {hold:hold.id};
+  });
+ }
+
  if(b.op==='preview.access')return {rules:(await readAccess('preview')).rules};
  if(b.op==='computer.claim'){
   need((uuid(b.membership)||b.membership==='preview')&&typeof b.hash==='string'&&/^[a-f0-9]{64}$/.test(b.hash));
@@ -146,7 +179,7 @@ async function service(b){
   need(p,403,'Account unavailable');
   if(b.op==='settle'){
    need(uuid(b.hold)&&Number.isSafeInteger(b.actual)&&b.actual>=0&&b.actual<=100000000);
-   const updated=await q('UPDATE labs.usage_holds SET actual=$3 WHERE id=$1 AND membership=$2 AND actual IS NULL',[b.hold,p.id,b.actual]);need(updated.rowCount===1,409,'Unknown or settled reservation');return {ok:true};
+   const updated=await q('UPDATE labs.usage_holds SET actual=$3 WHERE id=$1 AND membership=$2 AND actual IS NULL',[b.hold,p.id,b.actual]);need(updated.rowCount===1,409,'Unknown or settled reservation');await q('UPDATE labs.global_usage_holds SET actual=$2 WHERE id=$1 AND actual IS NULL',[b.hold,b.actual]);return {ok:true};
   }
   need(p.enabled&&!p.disabled&&!p.revoked&&new Date(p.starts_at)<=new Date()&&new Date(p.ends_at)>new Date(),403,'Access period ended');
   const limit=p.trial?p.trial_micros:p.plan==='extra'?p.extra_micros:p.pro_micros;
@@ -155,7 +188,9 @@ async function service(b){
   if(b.op==='summary')return {plan:p.plan,trial:p.trial,ends:+new Date(p.ends_at),remaining:limit?Math.max(0,Math.floor(100*(limit-spent)/limit)):0,poolFull:p.trial&&pool>=p.pool_micros};
   need(b.op==='reserve'&&Number.isSafeInteger(b.cost)&&b.cost>0&&b.cost<=3000000);
   need(p.ai_enabled&&spent+b.cost<=limit&&(!p.trial||pool+b.cost<=p.pool_micros),429,'AI allowance reached. Direct controls still work.');
+  await globalBudget(q,b.cost);
   const hold=first(await q("INSERT INTO labs.usage_holds(membership,period_start,pool_month,reserved) VALUES($1,$2,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$3) RETURNING id",[p.id,p.starts_at,b.cost]));
+  await q("INSERT INTO labs.global_usage_holds(id,month,reserved) VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$2)",[hold.id,b.cost]);
   return {hold:hold.id};
  });
 }
@@ -165,10 +200,10 @@ async function admin(a,b){
  if(['access.get','access.set'].includes(b.op))return featureAdmin(a,b);
  if(b.op==='overview'){
   need(manager,403,'Administrator access required');
-  const products=(await db.query(`SELECT p.*,pol.pro_cents,pol.extra_cents,pol.display_cents,pol.pro_micros,pol.extra_micros,pol.trial_micros,pol.pool_micros,pol.trial_days,pol.trials_open,pol.ai_enabled,
+  const products=(await db.query(`SELECT p.*,pol.pro_cents,pol.extra_cents,pol.display_cents,pol.pro_micros,pol.extra_micros,pol.trial_micros,pol.pool_micros,pol.global_micros,pol.trial_days,pol.trials_open,pol.ai_enabled,
   (SELECT count(*) FROM labs.memberships m WHERE m.product=p.slug AND NOT m.revoked AND m.ends_at>now()) AS active_memberships,
   (SELECT count(*) FROM labs.memberships m WHERE m.product=p.slug AND m.trial AND NOT m.revoked AND m.ends_at>now()) AS active_trials,
-  (SELECT COALESCE(sum(COALESCE(h.actual,h.reserved)),0) FROM labs.usage_holds h JOIN labs.memberships m ON h.membership=m.id WHERE m.product=p.slug AND h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date) AS ai_micros,
+  (SELECT COALESCE(sum(COALESCE(h.actual,h.reserved)),0) FROM labs.usage_holds h JOIN labs.memberships m ON h.membership=m.id WHERE m.product=p.slug AND h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date) + CASE WHEN p.slug='axel' THEN (SELECT COALESCE(sum(COALESCE(g.actual,g.reserved)),0) FROM labs.global_usage_holds g WHERE g.month=date_trunc('month',now() AT TIME ZONE 'UTC')::date AND NOT EXISTS(SELECT 1 FROM labs.usage_holds h WHERE h.id=g.id)) ELSE 0 END AS ai_micros,
   (SELECT count(*) FROM labs.displays d JOIN labs.memberships m ON m.id=d.membership WHERE m.product=p.slug AND d.paired_at IS NOT NULL AND d.revoked_at IS NULL) AS displays
   FROM labs.products p JOIN labs.policies pol ON pol.product=p.slug ORDER BY p.slug`)).rows;
   return {products,billingMode:'test-only',stripeConfigured:billing.configured(),verifiedRevenue:null,legacyPreviewUsageIncluded:false};
@@ -206,8 +241,9 @@ async function admin(a,b){
   need(uuid(b.id));return db.tx(async q=>{const d=first(await q('UPDATE labs.displays SET revoked_at=now(),pair_hash=NULL,device_hash=NULL WHERE id=$1 AND revoked_at IS NULL RETURNING membership',[b.id]));need(d,404,'Unknown or revoked display');const m=first(await q('SELECT product FROM labs.memberships WHERE id=$1',[d.membership]));await audit(q,a.id,b.op,m.product,b.id);return {ok:true};});
  }
  if(b.op==='usage'){
-  return {daily:(await db.query(`SELECT date_trunc('day',h.created_at AT TIME ZONE 'UTC')::date::text AS day,m.product,sum(COALESCE(h.actual,h.reserved))::bigint AS micros,count(*) AS requests,count(*) FILTER (WHERE h.actual IS NULL) AS held FROM labs.usage_holds h JOIN labs.memberships m ON m.id=h.membership WHERE h.created_at >= now()-interval '30 days' GROUP BY 1,2 ORDER BY 1,2`)).rows,
-  current:(await db.query(`SELECT m.product,COALESCE(sum(COALESCE(h.actual,h.reserved)) FILTER(WHERE m.trial),0) AS trial_micros,COALESCE(sum(COALESCE(h.actual,h.reserved)),0) AS total_micros,count(*) AS requests FROM labs.usage_holds h JOIN labs.memberships m ON m.id=h.membership WHERE h.pool_month=date_trunc('month',now() AT TIME ZONE 'UTC')::date GROUP BY m.product`)).rows};
+  const combined=`WITH metered AS (SELECT m.product,m.trial,h.created_at,h.pool_month AS month,h.actual,h.reserved FROM labs.usage_holds h JOIN labs.memberships m ON m.id=h.membership UNION ALL SELECT 'axel',false,g.created_at,g.month,g.actual,g.reserved FROM labs.global_usage_holds g WHERE NOT EXISTS(SELECT 1 FROM labs.usage_holds h WHERE h.id=g.id))`;
+  return {daily:(await db.query(combined+` SELECT date_trunc('day',created_at AT TIME ZONE 'UTC')::date::text AS day,product,sum(COALESCE(actual,reserved))::bigint AS micros,count(*) AS requests,count(*) FILTER (WHERE actual IS NULL) AS held FROM metered WHERE created_at>=now()-interval '30 days' GROUP BY 1,2 ORDER BY 1,2`)).rows,
+  current:(await db.query(combined+` SELECT product,COALESCE(sum(COALESCE(actual,reserved)) FILTER(WHERE trial),0) AS trial_micros,COALESCE(sum(COALESCE(actual,reserved)),0) AS total_micros,count(*) AS requests FROM metered WHERE month=date_trunc('month',now() AT TIME ZONE 'UTC')::date GROUP BY product`)).rows};
  }
  if(b.op==='product.add'){
   need(a.role==='owner'&&slug(b.product)&&str(b.name,60),403,'Owner access required');
@@ -223,9 +259,9 @@ async function admin(a,b){
  if(b.op==='billing')return {mode:'test',subscriptions:(await db.query('SELECT * FROM labs.billing_test ORDER BY updated_at DESC LIMIT 100')).rows};
  if(b.op==='policy'){
   need(a.role==='owner'&&slug(b.product),403,'Owner access required');
-  const fields={pro_micros:1500000,extra_micros:3000000,trial_micros:250000,pool_micros:10000000,trial_days:7};
+  const fields={pro_micros:1500000,extra_micros:3000000,trial_micros:250000,pool_micros:10000000,global_micros:1000000000,trial_days:7};
   const values=Object.entries(b.values||{});need(values.length>0&&values.every(([k,v])=>Object.hasOwn(fields,k)&&Number.isSafeInteger(v)&&v>=(k==='trial_days'?1:0)&&v<=fields[k]||k==='ai_enabled'&&typeof v==='boolean'));
-  return db.tx(async q=>{const update=await q('UPDATE labs.policies SET '+values.map(([k],i)=>k+'=$'+(i+2)).join(',')+' WHERE product=$1',[b.product,...values.map(x=>x[1])]);need(update.rowCount===1,404,'Unknown product');await audit(q,a.id,b.op,b.product,null,Object.fromEntries(values));return {ok:true};});
+  return db.tx(async q=>{await q("SELECT pg_advisory_xact_lock(hashtext('labs-budget-axel'))");const update=await q('UPDATE labs.policies SET '+values.map(([k],i)=>k+'=$'+(i+2)).join(',')+' WHERE product=$1',[b.product,...values.map(x=>x[1])]);need(update.rowCount===1,404,'Unknown product');await audit(q,a.id,b.op,b.product,null,Object.fromEntries(values));return {ok:true};});
  }
  if(b.op==='revoke'){
   need(uuid(b.id));return db.tx(async q=>{const row=first(await q('UPDATE labs.memberships SET revoked=true WHERE id=$1 RETURNING product',[b.id]));need(row,404,'Not found');await audit(q,a.id,b.op,row.product,b.id);return {ok:true};});
@@ -243,7 +279,7 @@ async function admin(a,b){
 async function customer(a,b){
  need(a.role==='customer',403,'Customer role required');need(uuid(b.membership));
  const m=first(await db.query('SELECT id,product FROM labs.memberships WHERE id=$1 AND account=$2 AND NOT revoked AND starts_at<=now() AND ends_at>now()',[b.membership,a.id]));need(m,404,'Membership unavailable');
- if(b.op==='ticket'){need(str(b.subject,120)&&str(b.body,3000));const row=first(await db.query('INSERT INTO labs.tickets(product,account,subject,body) VALUES($1,$2,$3,$4) RETURNING id',[m.product,a.id,b.subject,b.body]));return row;}
+ if(b.op==='ticket'){await rate('ticket:'+a.id,10,3600);need(str(b.subject,120)&&str(b.body,3000));const row=first(await db.query('INSERT INTO labs.tickets(product,account,subject,body) VALUES($1,$2,$3,$4) RETURNING id',[m.product,a.id,b.subject,b.body]));return row;}
  if(b.op==='display.pair'){
   // Pairing can be exercised by invitees during development; no paid display claim is made.
   need(str(b.label,60)&&['desktop','projection','wall','tv'].includes(b.mode));const code=sec.token();

@@ -27,6 +27,7 @@ module.exports=async(req,res)=>{
   }
   if(b.scope==='pair')return res.json(await s.pair(req,b));
   const a=await s.actor(req);
+  await s.rate('actor:'+a.id,120,60);
   if(b.scope==='admin')return res.json(await s.admin(a,b));
   if(b.scope==='customer')return res.json(await s.customer(a,b));
   return res.status(400).json({error:'Unknown operation'});
